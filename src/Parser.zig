@@ -198,8 +198,25 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
         self.reference_expansion_limit,
         table_cell,
     );
+    for (events) |*event| switch (event.data) {
+        .text => |*bytes| bytes.* = try self.keep(bytes.*, event.span),
+        else => {},
+    };
     self.inline_events = events;
     self.inline_index = 0;
+}
+
+/// `bytes`, somewhere that lasts until `deinit`. A leaf of several lines is
+/// parsed in `line_buffer`, which the next leaf overwrites. Text never crosses
+/// a line there, so the source nearly always holds the same bytes.
+fn keep(self: *Parser, bytes: []const u8, span: Event.Span) Allocator.Error![]const u8 {
+    const buffer = self.line_buffer.items;
+    const start = @intFromPtr(buffer.ptr);
+    const at = @intFromPtr(bytes.ptr);
+    if (at < start or at >= start + buffer.len) return bytes;
+    const original = span.slice(self.tree.source);
+    if (mem.eql(u8, original, bytes)) return original;
+    return self.arena.allocator().dupe(u8, bytes);
 }
 
 fn queueCode(
@@ -469,4 +486,44 @@ test "code line endings have source spans and decoded text keeps its pieces" {
         index += 1;
     }
     try testing.expectEqual(expected.len, index);
+}
+
+test "an event's strings outlive the events after it" {
+    const gpa = testing.allocator;
+    const sources = [_][]const u8{
+        "a\nb\n\nc\nd\n",
+        "a\r\n\r\nb",
+        "> a *b\n> c* `d\n> e` <f\n> g>\n\n> h [i\n> j](/k\n> 'l') &amp; \\*\n\n> m\n> n\n",
+        "a\\|b | c\n-|-\n`x\\|y` | z\n*q* | r\n",
+        "- a\n\tb@c.d\n- e\n  f\n",
+    };
+    for (sources) |source| {
+        var parser: Parser = try .init(gpa, source, .{});
+        defer parser.deinit();
+        // What each event said when it arrived, next to the event itself.
+        var copies: ArenaAllocator = .init(gpa);
+        defer copies.deinit();
+        const arena = copies.allocator();
+        var events: ArrayList(Event) = .empty;
+        var early: ArrayList([]const u8) = .empty;
+        while (try parser.next()) |event| {
+            try events.append(arena, event);
+            try early.append(arena, try arena.dupe(u8, eventString(event)));
+        }
+        for (events.items, early.items) |event, want| {
+            try testing.expectEqualStrings(want, eventString(event));
+        }
+    }
+}
+
+fn eventString(event: Event) []const u8 {
+    return switch (event.data) {
+        .text, .html => |bytes| bytes,
+        .enter, .exit => |opened| switch (opened) {
+            .link, .image => |link| link.destination,
+            .code_block => |code| if (code == .fenced) code.fenced else "",
+            else => "",
+        },
+        else => "",
+    };
 }

@@ -197,6 +197,19 @@ test "the tree gives back the parser's events" {
     try testing.expectEqual(null, from_tree.next());
 }
 
+test "a paragraph of several lines keeps its own text" {
+    const gpa = testing.allocator;
+    var document: Document = try .init(gpa, "a\nb\n\nc\nd\n", .{});
+    defer document.deinit();
+    var text: ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    var all = document.events(.root);
+    while (all.next()) |event| {
+        if (event.data == .text) try text.appendSlice(gpa, event.data.text);
+    }
+    try testing.expectEqualStrings("abcd", text.items);
+}
+
 test "children skips over descendants, and a subtree's events stop at its end" {
     const gpa = testing.allocator;
     var document: Document = try .init(gpa, sample, .{});
