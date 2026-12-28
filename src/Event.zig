@@ -38,6 +38,10 @@ pub const Data = union(enum) {
     thematic_break,
 };
 
+comptime {
+    assert(@sizeOf(Event) == 56);
+}
+
 /// A range of byte offsets into the source: `start` is in, `end` is out.
 pub const Span = struct {
     start: u32,

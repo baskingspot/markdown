@@ -206,6 +206,11 @@ pub const Data = union(enum) {
     removed,
 };
 
+comptime {
+    assert(@sizeOf(Node) == 80);
+    assert(@sizeOf(Line) == 12);
+}
+
 pub const List = struct {
     kind: Event.List.Kind,
     bullet: u8,
@@ -929,49 +934,56 @@ const Parser = struct {
                     try self.closeToParent(container);
                 }
             },
-            .heading => {
-                if (cursor.offset != cursor.line.end) {
-                    const content = atxContent(
-                        cursor.source[cursor.first_nonspace..cursor.line.end],
-                    );
-                    self.node(container).data.heading.content = .{
-                        .first = @intCast(self.lines.items.len),
-                        .count = 1,
-                    };
-                    try self.lines.append(self.gpa, .{
-                        .start = cursor.first_nonspace,
-                        .end = cursor.first_nonspace + @as(u32, @intCast(content.len)),
-                        .ending = cursor.line.endingLength(),
-                        .tab_spaces = 0,
-                        .newline = true,
-                    });
-                }
-            },
+            .heading => try self.addHeadingText(container, cursor),
             .paragraph => {
                 cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
                 try self.appendLine(container, cursor);
                 self.node(container).span.end = cursor.line.end;
             },
             .thematic_break, .table, .table_head, .table_body, .table_row, .table_cell => {},
-            else => if (!line_blank and cursor.offset != cursor.line.end) {
-                const task = if (self.node(container).data == .item and
-                    self.node(container).first_child == .none)
-                    self.node(container).data.item.task
-                else
-                    null;
-                if (task != null and task.?.marker.start == cursor.first_nonspace) {
-                    cursor.advance(3, .bytes);
-                    if (onlySpacesTabs(cursor.source[cursor.offset..cursor.line.end])) return;
-                }
-                const paragraph = try self.addChild(
-                    container,
-                    .{ .paragraph = .{ .first = @intCast(self.lines.items.len), .count = 0 } },
-                    cursor.first_nonspace,
-                );
-                cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
-                try self.appendLine(paragraph, cursor);
-            },
+            else => try self.addImplicitParagraph(container, cursor, line_blank),
         }
+    }
+
+    fn addHeadingText(self: *Parser, container: Index, cursor: *Cursor) Allocator.Error!void {
+        if (cursor.offset == cursor.line.end) return;
+        const content = atxContent(cursor.source[cursor.first_nonspace..cursor.line.end]);
+        self.node(container).data.heading.content = .{
+            .first = @intCast(self.lines.items.len),
+            .count = 1,
+        };
+        try self.lines.append(self.gpa, .{
+            .start = cursor.first_nonspace,
+            .end = cursor.first_nonspace + @as(u32, @intCast(content.len)),
+            .ending = cursor.line.endingLength(),
+            .tab_spaces = 0,
+            .newline = true,
+        });
+    }
+
+    fn addImplicitParagraph(
+        self: *Parser,
+        container: Index,
+        cursor: *Cursor,
+        line_blank: bool,
+    ) Allocator.Error!void {
+        if (line_blank or cursor.offset == cursor.line.end) return;
+        const task = if (self.node(container).data == .item and
+            self.node(container).first_child == .none)
+            self.node(container).data.item.task
+        else
+            null;
+        if (task != null and task.?.marker.start == cursor.first_nonspace) {
+            cursor.advance(3, .bytes);
+            if (onlySpacesTabs(cursor.source[cursor.offset..cursor.line.end])) return;
+        }
+        const paragraph = try self.addChild(
+            container,
+            .{ .paragraph = .{ .first = @intCast(self.lines.items.len), .count = 0 } },
+            cursor.first_nonspace,
+        );
+        cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
+        try self.appendLine(paragraph, cursor);
     }
 
     fn appendLine(self: *Parser, index: Index, cursor: *Cursor) Allocator.Error!void {

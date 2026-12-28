@@ -29,7 +29,7 @@ scratch: ArenaAllocator,
 tree: block.Tree,
 extensions: EnumSet(Extension),
 pending: ArrayList(Step),
-inline_events: []const Event,
+inline_events: ?[]const Event,
 inline_index: usize,
 line_buffer: ArrayList(u8),
 offset_buffer: ArrayList(u32),
@@ -85,7 +85,7 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
         .tree = tree,
         .extensions = parser_options.extensions,
         .pending = pending,
-        .inline_events = &.{},
+        .inline_events = null,
         .inline_index = 0,
         .line_buffer = .empty,
         .offset_buffer = .empty,
@@ -95,6 +95,7 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
 }
 
 pub fn deinit(self: *Parser) void {
+    if (self.inline_events) |events| self.gpa.free(events);
     self.pending.deinit(self.gpa);
     self.tree.deinit(self.gpa);
     self.line_buffer.deinit(self.gpa);
@@ -107,11 +108,16 @@ pub fn deinit(self: *Parser) void {
 /// Return the next event, or null after the document ends. Event slices stay
 /// valid until `deinit`; the source must stay alive and unchanged as well.
 pub fn next(self: *Parser) Allocator.Error!?Event {
-    while (self.inline_index < self.inline_events.len or self.pending.items.len != 0) {
-        if (self.inline_index < self.inline_events.len) {
-            const event = self.inline_events[self.inline_index];
-            self.inline_index += 1;
-            return event;
+    while (self.inline_events != null or self.pending.items.len != 0) {
+        if (self.inline_events) |events| {
+            if (self.inline_index < events.len) {
+                const event = events[self.inline_index];
+                self.inline_index += 1;
+                return event;
+            }
+            self.gpa.free(events);
+            self.inline_events = null;
+            self.inline_index = 0;
         }
         const step = self.pending.pop().?;
         switch (step) {

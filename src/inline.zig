@@ -23,7 +23,6 @@ const none = math.maxInt(u32);
 const References = std.StringHashMapUnmanaged(block.Reference);
 
 const Node = struct {
-    span: Event.Span,
     start: u32,
     end: u32,
     parent: u32,
@@ -31,20 +30,48 @@ const Node = struct {
     last_child: u32,
     previous_sibling: u32,
     next_sibling: u32,
-    role: Role,
     data: Data,
 };
 
-const Role = enum { ordinary, decoded, delimiter, bracket };
+const Role = enum(u2) { ordinary, decoded, delimiter, bracket };
+
+const Text = packed struct(u32) {
+    index: u30,
+    role: Role,
+};
 
 const Data = union(enum) {
     root,
+    text: Text,
+    html: Text,
+    soft_break,
+    hard_break,
+    emphasis,
+    strong,
+    strikethrough,
+    code_span,
+    html_inline,
+    link: u32,
+    image: u32,
+};
+
+const Input = union(enum) {
+    root,
     element: Event.Element,
     text: []const u8,
+    decoded_text: []const u8,
     html: []const u8,
     soft_break,
     hard_break,
 };
+
+comptime {
+    assert(@sizeOf(Node) == 36);
+    assert(@sizeOf(Data) == 8);
+    assert(@sizeOf(Text) == 4);
+    assert(@sizeOf(Delimiter) == 24);
+    assert(@sizeOf(Bracket) == 20);
+}
 
 const Delimiter = struct {
     character: u8,
@@ -82,6 +109,8 @@ const Parser = struct {
     expansion_limit: u64,
     table_cell: bool,
     nodes: ArrayList(Node) = .empty,
+    strings: ArrayList([]const u8) = .empty,
+    links: ArrayList(Event.Link) = .empty,
     delimiters: ArrayList(Delimiter) = .empty,
     brackets: ArrayList(Bracket) = .empty,
     last_delimiter: u32 = none,
@@ -103,13 +132,110 @@ const Parser = struct {
         return &self.brackets.items[index];
     }
 
+    fn roleOf(self: *Parser, index: u32) Role {
+        return switch (self.node(index).data) {
+            .text => |text| text.role,
+            else => .ordinary,
+        };
+    }
+
+    fn setRole(self: *Parser, index: u32, new_role: Role) void {
+        self.node(index).data.text.role = new_role;
+    }
+
+    fn textBytes(self: *Parser, index: u32) []const u8 {
+        const node_value = self.node(index);
+        return switch (node_value.data) {
+            .text => |text| if (text.role == .decoded)
+                self.strings.items[text.index]
+            else
+                self.content.bytes[node_value.start..node_value.end],
+            else => unreachable,
+        };
+    }
+
+    fn htmlBytes(self: *Parser, index: u32) []const u8 {
+        const node_value = self.node(index);
+        return switch (node_value.data) {
+            .html => |text| if (text.role == .decoded)
+                self.strings.items[text.index]
+            else
+                self.content.bytes[node_value.start..node_value.end],
+            else => unreachable,
+        };
+    }
+
+    fn elementValue(self: *Parser, index: u32) Event.Element {
+        return switch (self.node(index).data) {
+            .emphasis => .emphasis,
+            .strong => .strong,
+            .strikethrough => .strikethrough,
+            .code_span => .code_span,
+            .html_inline => .html_inline,
+            .link => |link| .{ .link = self.links.items[link] },
+            .image => |link| .{ .image = self.links.items[link] },
+            else => unreachable,
+        };
+    }
+
+    fn isElement(data: Data) bool {
+        return switch (data) {
+            .emphasis, .strong, .strikethrough, .code_span, .html_inline, .link, .image => true,
+            else => false,
+        };
+    }
+
+    fn addString(self: *Parser, bytes: []const u8) Allocator.Error!u32 {
+        const index: u32 = @intCast(self.strings.items.len);
+        try self.strings.append(self.gpa, bytes);
+        return index;
+    }
+
+    fn addLink(self: *Parser, link: Event.Link) Allocator.Error!u32 {
+        const index: u32 = @intCast(self.links.items.len);
+        try self.links.append(self.gpa, link);
+        return index;
+    }
+
+    fn makeData(self: *Parser, input: Input, start: u32, end: u32) Allocator.Error!Data {
+        return switch (input) {
+            .root => .root,
+            .text => .{ .text = .{ .index = 0, .role = .ordinary } },
+            .decoded_text => |bytes| .{ .text = .{
+                .index = @intCast(try self.addString(bytes)),
+                .role = .decoded,
+            } },
+            .html => |bytes| blk: {
+                const source = self.content.bytes[start..end];
+                const source_backed = bytes.ptr == source.ptr and bytes.len == source.len;
+                break :blk .{ .html = .{
+                    .index = if (source_backed) 0 else @intCast(try self.addString(bytes)),
+                    .role = if (source_backed) .ordinary else .decoded,
+                } };
+            },
+            .soft_break => .soft_break,
+            .hard_break => .hard_break,
+            .element => |value| switch (value) {
+                .emphasis => .emphasis,
+                .strong => .strong,
+                .strikethrough => .strikethrough,
+                .code_span => .code_span,
+                .html_inline => .html_inline,
+                .link => |link| .{ .link = try self.addLink(link) },
+                .image => |link| .{ .image = try self.addLink(link) },
+                else => unreachable,
+            },
+        };
+    }
+
     fn parse(self: *Parser) Allocator.Error![]Event {
         defer self.nodes.deinit(self.gpa);
+        defer self.strings.deinit(self.gpa);
+        defer self.links.deinit(self.gpa);
         defer self.delimiters.deinit(self.gpa);
         defer self.brackets.deinit(self.gpa);
         defer self.failed_backticks.deinit(self.gpa);
         try self.nodes.append(self.gpa, .{
-            .span = .init(0, 0),
             .start = 0,
             .end = 0,
             .parent = none,
@@ -117,7 +243,6 @@ const Parser = struct {
             .last_child = none,
             .previous_sibling = none,
             .next_sibling = none,
-            .role = .ordinary,
             .data = .root,
         });
         var position = self.content.start;
@@ -164,13 +289,10 @@ const Parser = struct {
         const raw = self.content.bytes[start..end];
         if (self.node(0).last_child != none) {
             const previous = self.node(0).last_child;
-            if (self.node(previous).role == .ordinary and
+            if (self.roleOf(previous) == .ordinary and
                 self.node(previous).data == .text and self.node(previous).end == start)
             {
-                self.node(previous).data.text =
-                    self.content.bytes[self.node(previous).start..end];
                 self.node(previous).end = end;
-                self.node(previous).span = self.content.span(self.node(previous).start, end);
                 return end;
             }
         }
@@ -201,8 +323,7 @@ const Parser = struct {
             const raw = input[start .. end + 1];
             const decoded = try link_scan.decode(self.arena, raw);
             if (!mem.eql(u8, raw, decoded)) {
-                const decoded_node = try self.append(.{ .text = decoded }, start, end + 1, 0);
-                self.node(decoded_node).role = .decoded;
+                _ = try self.append(.{ .decoded_text = decoded }, start, end + 1, 0);
                 return end + 1;
             }
         }
@@ -210,13 +331,12 @@ const Parser = struct {
     }
 
     fn parseNul(self: *Parser, start: u32) Allocator.Error!u32 {
-        const decoded_node = try self.append(
-            .{ .text = unicode.replacement_character_utf8[0..] },
+        _ = try self.append(
+            .{ .decoded_text = unicode.replacement_character_utf8[0..] },
             start,
             start + 1,
             0,
         );
-        self.node(decoded_node).role = .decoded;
         return start + 1;
     }
 
@@ -236,7 +356,7 @@ const Parser = struct {
         if (self.node(0).last_child != none) {
             const last = self.node(0).last_child;
             if (self.node(last).data == .text and
-                (self.node(last).role == .ordinary or self.node(last).role == .decoded))
+                (self.roleOf(last) == .ordinary or self.roleOf(last) == .decoded))
             {
                 const raw = self.content.bytes[self.node(last).start..self.node(last).end];
                 while (trailing < raw.len and
@@ -273,13 +393,12 @@ const Parser = struct {
                 return start + 2;
             }
             if (link_scan.isEscapable(next)) {
-                const decoded_node = try self.append(
-                    .{ .text = self.content.bytes[start + 1 .. start + 2] },
+                _ = try self.append(
+                    .{ .decoded_text = self.content.bytes[start + 1 .. start + 2] },
                     start,
                     start + 2,
                     0,
                 );
-                self.node(decoded_node).role = .decoded;
                 return start + 2;
             }
         }
@@ -304,7 +423,7 @@ const Parser = struct {
         const code = try self.append(.{ .element = .code_span }, start, close, 0);
         const normalized = try self.normalizeCode(content_start, inner_end);
         if (normalized.len != 0) {
-            _ = try self.append(.{ .text = normalized }, content_start, inner_end, code);
+            _ = try self.append(.{ .decoded_text = normalized }, content_start, inner_end, code);
         }
         return close;
     }
@@ -392,7 +511,7 @@ const Parser = struct {
             .title = null,
         } } }, start, end + 1, 0);
         const label = try link_scan.decodeEntities(self.arena, raw);
-        _ = try self.append(.{ .text = label }, start + 1, end, link);
+        _ = try self.append(.{ .decoded_text = label }, start + 1, end, link);
         return end + 1;
     }
 
@@ -434,7 +553,7 @@ const Parser = struct {
         const delimiter_node = try self.append(.{ .text = text }, start, start + run, 0);
         const eligible = character != '~' or run <= 2;
         if (eligible and (flank.can_open or flank.can_close)) {
-            self.node(delimiter_node).role = .delimiter;
+            self.setRole(delimiter_node, .delimiter);
             try self.pushDelimiter(character, run, flank, delimiter_node, start + run);
         }
         return start + run;
@@ -621,23 +740,13 @@ const Parser = struct {
     }
 
     fn consumeOpener(self: *Parser, index: u32, count: u32) bool {
-        const text_node = self.node(index);
-        text_node.end -= count;
-        text_node.data.text = text_node.data.text[0 .. text_node.data.text.len - count];
-        text_node.span = self.content.span(text_node.start, text_node.end);
-        const empty = text_node.start == text_node.end;
-        if (empty) self.unlink(index);
-        return empty;
+        self.trimTextEnd(index, count);
+        return self.node(index).start == self.node(index).end;
     }
 
     fn consumeCloser(self: *Parser, index: u32, count: u32) bool {
-        const text_node = self.node(index);
-        text_node.start += count;
-        text_node.data.text = text_node.data.text[count..];
-        text_node.span = self.content.span(text_node.start, text_node.end);
-        const empty = text_node.start == text_node.end;
-        if (empty) self.unlink(index);
-        return empty;
+        self.trimTextStart(index, count);
+        return self.node(index).start == self.node(index).end;
     }
 
     fn removeDelimiter(self: *Parser, index: u32) void {
@@ -662,7 +771,7 @@ const Parser = struct {
             start + length,
             0,
         );
-        self.node(bracket_node).role = .bracket;
+        self.setRole(bracket_node, .bracket);
         if (self.last_bracket != none) self.bracket(self.last_bracket).bracket_after = true;
         const inherited_link = self.last_bracket != none and
             self.bracket(self.last_bracket).in_link;
@@ -884,7 +993,7 @@ const Parser = struct {
             .title = null,
         } } }, start, end, 0);
         const label = try link_scan.decode(self.arena, raw);
-        _ = try self.append(.{ .text = label }, start, end, link);
+        _ = try self.append(.{ .decoded_text = label }, start, end, link);
         return end;
     }
 
@@ -915,21 +1024,32 @@ const Parser = struct {
 
     fn trimTextEnd(self: *Parser, index: u32, count: u32) void {
         const text_node = self.node(index);
+        if (text_node.data.text.role == .decoded) {
+            const bytes = self.textBytes(index);
+            self.strings.items[text_node.data.text.index] = bytes[0 .. bytes.len - count];
+        }
         text_node.end -= count;
-        text_node.data.text = text_node.data.text[0 .. text_node.data.text.len - count];
-        text_node.span = self.content.span(text_node.start, text_node.end);
         if (text_node.start == text_node.end) self.unlink(index);
     }
 
-    fn append(self: *Parser, data: Data, start: u32, end: u32, parent: u32) Allocator.Error!u32 {
+    fn trimTextStart(self: *Parser, index: u32, count: u32) void {
+        const text_node = self.node(index);
+        if (text_node.data.text.role == .decoded) {
+            const bytes = self.textBytes(index);
+            self.strings.items[text_node.data.text.index] = bytes[count..];
+        }
+        text_node.start += count;
+        if (text_node.start == text_node.end) self.unlink(index);
+    }
+
+    fn append(self: *Parser, data: Input, start: u32, end: u32, parent: u32) Allocator.Error!u32 {
         const index = try self.insert(parent, data, start, end);
         return index;
     }
 
-    fn insert(self: *Parser, parent: u32, data: Data, start: u32, end: u32) Allocator.Error!u32 {
+    fn insert(self: *Parser, parent: u32, data: Input, start: u32, end: u32) Allocator.Error!u32 {
         const index: u32 = @intCast(self.nodes.items.len);
         try self.nodes.append(self.gpa, .{
-            .span = self.content.span(start, end),
             .start = start,
             .end = end,
             .parent = parent,
@@ -937,8 +1057,7 @@ const Parser = struct {
             .last_child = none,
             .previous_sibling = self.node(parent).last_child,
             .next_sibling = none,
-            .role = .ordinary,
-            .data = data,
+            .data = try self.makeData(data, start, end),
         });
         self.appendChild(parent, index);
         return index;
@@ -947,7 +1066,7 @@ const Parser = struct {
     fn insertAfter(
         self: *Parser,
         sibling: u32,
-        data: Data,
+        data: Input,
         start: u32,
         end: u32,
     ) Allocator.Error!u32 {
@@ -968,7 +1087,7 @@ const Parser = struct {
     fn insertBefore(
         self: *Parser,
         sibling: u32,
-        data: Data,
+        data: Input,
         start: u32,
         end: u32,
     ) Allocator.Error!u32 {
@@ -986,10 +1105,9 @@ const Parser = struct {
         return index;
     }
 
-    fn newNode(self: *Parser, parent: u32, data: Data, start: u32, end: u32) Allocator.Error!u32 {
+    fn newNode(self: *Parser, parent: u32, data: Input, start: u32, end: u32) Allocator.Error!u32 {
         const index: u32 = @intCast(self.nodes.items.len);
         try self.nodes.append(self.gpa, .{
-            .span = self.content.span(start, end),
             .start = start,
             .end = end,
             .parent = parent,
@@ -997,8 +1115,7 @@ const Parser = struct {
             .last_child = none,
             .previous_sibling = none,
             .next_sibling = none,
-            .role = .ordinary,
-            .data = data,
+            .data = try self.makeData(data, start, end),
         });
         return index;
     }
@@ -1046,12 +1163,9 @@ const Parser = struct {
         const next = self.node(index).next_sibling;
         if (next == none or self.node(next).data != .text) return false;
         if (self.node(index).end != self.node(next).start) return false;
-        if (self.node(index).role == .decoded or self.node(next).role == .decoded) return false;
-        self.node(index).data.text =
-            self.content.bytes[self.node(index).start..self.node(next).end];
-        self.node(index).role = .ordinary;
+        if (self.roleOf(index) == .decoded or self.roleOf(next) == .decoded) return false;
+        self.setRole(index, .ordinary);
         self.node(index).end = self.node(next).end;
-        self.node(index).span = self.content.span(self.node(index).start, self.node(index).end);
         self.node(index).next_sibling = self.node(next).next_sibling;
         if (self.node(next).next_sibling == none) {
             self.node(self.node(index).parent).last_child = index;
@@ -1064,10 +1178,10 @@ const Parser = struct {
     fn postprocessEmails(self: *Parser) Allocator.Error!void {
         var index = self.node(0).first_child;
         while (index != none) {
-            if (self.node(index).data == .element and
-                (self.node(index).data.element == .link or
-                    self.node(index).data.element == .code_span or
-                    self.node(index).data.element == .html_inline))
+            if (isElement(self.node(index).data) and
+                (self.elementValue(index) == .link or
+                    self.elementValue(index) == .code_span or
+                    self.elementValue(index) == .html_inline))
             {
                 index = self.nextAfter(index);
                 continue;
@@ -1098,8 +1212,8 @@ const Parser = struct {
         var decoded = false;
         var index = first;
         while (true) {
-            try text.appendSlice(self.gpa, self.node(index).data.text);
-            if (self.node(index).role == .decoded) decoded = true;
+            try text.appendSlice(self.gpa, self.textBytes(index));
+            if (self.roleOf(index) == .decoded) decoded = true;
             if (index == last) break;
             index = self.node(index).next_sibling;
         }
@@ -1110,40 +1224,24 @@ const Parser = struct {
         const start = raw_start;
         const end = raw_end;
         if (matched.start != 0) {
-            const bytes = if (decoded)
-                try self.arena.dupe(u8, text.items[0..matched.start])
-            else
-                self.content.bytes[raw_start..start];
-            const pre = try self.insertBefore(first, .{ .text = bytes }, raw_start, start);
-            if (decoded) self.node(pre).role = .decoded;
+            const bytes = try self.arena.dupe(u8, text.items[0..matched.start]);
+            _ = try self.insertBefore(first, .{ .decoded_text = bytes }, raw_start, start);
         }
         const label = text.items[matched.start..matched.end];
-        const destination = if (matched.kind == .email and decoded)
+        const destination = if (matched.kind == .email)
             try self.arena.print("mailto:{s}", .{label})
-        else if (matched.kind == .email)
-            try self.prefixed("mailto:", label, true)
-        else if (decoded)
-            try self.arena.dupe(u8, label)
         else
-            try link_scan.decode(self.arena, label);
+            try self.arena.dupe(u8, label);
         const link = try self.insertBefore(first, .{ .element = .{ .link = .{
             .destination = destination,
             .title = null,
         } } }, start, end);
-        const label_bytes = if (decoded)
-            try self.arena.dupe(u8, label)
-        else
-            self.content.bytes[start..end];
-        const label_node = try self.insert(link, .{ .text = label_bytes }, start, end);
-        if (decoded) self.node(label_node).role = .decoded;
+        const label_bytes = try self.arena.dupe(u8, label);
+        _ = try self.insert(link, .{ .decoded_text = label_bytes }, start, end);
         var post: u32 = none;
         if (matched.end != text.items.len) {
-            const bytes = if (decoded)
-                try self.arena.dupe(u8, text.items[matched.end..])
-            else
-                self.content.bytes[end..raw_end];
-            post = try self.insertBefore(first, .{ .text = bytes }, end, raw_end);
-            if (decoded) self.node(post).role = .decoded;
+            const bytes = try self.arena.dupe(u8, text.items[matched.end..]);
+            post = try self.insertBefore(first, .{ .decoded_text = bytes }, end, raw_end);
         }
         index = first;
         while (true) {
@@ -1280,6 +1378,7 @@ const Parser = struct {
 
     fn flatten(self: *Parser) Allocator.Error![]Event {
         var events: ArrayList(Event) = .empty;
+        errdefer events.deinit(self.gpa);
         var pending: ArrayList(Frame) = .empty;
         defer pending.deinit(self.gpa);
         if (self.node(0).first_child != none) {
@@ -1288,9 +1387,9 @@ const Parser = struct {
         while (pending.items.len != 0) {
             const frame = pending.pop().?;
             switch (frame) {
-                .exit => |index| try events.append(self.scratch, .{
-                    .span = self.node(index).span,
-                    .data = .{ .exit = self.node(index).data.element },
+                .exit => |index| try events.append(self.gpa, .{
+                    .span = self.content.span(self.node(index).start, self.node(index).end),
+                    .data = .{ .exit = self.elementValue(index) },
                 }),
                 .enter => |index| {
                     if (self.node(index).next_sibling != none) {
@@ -1299,42 +1398,43 @@ const Parser = struct {
                             .{ .enter = self.node(index).next_sibling },
                         );
                     }
-                    switch (self.node(index).data) {
-                        .element => |element| {
-                            try events.append(self.scratch, .{
-                                .span = self.node(index).span,
-                                .data = .{ .enter = element },
-                            });
-                            try pending.append(self.gpa, .{ .exit = index });
-                            if (self.node(index).first_child != none) {
-                                try pending.append(
-                                    self.gpa,
-                                    .{ .enter = self.node(index).first_child },
-                                );
-                            }
-                        },
-                        .text => |text| try events.append(self.scratch, .{
-                            .span = self.node(index).span,
-                            .data = .{ .text = text },
+                    const data = self.node(index).data;
+                    const span = self.content.span(self.node(index).start, self.node(index).end);
+                    if (isElement(data)) {
+                        try events.append(self.gpa, .{
+                            .span = span,
+                            .data = .{ .enter = self.elementValue(index) },
+                        });
+                        try pending.append(self.gpa, .{ .exit = index });
+                        if (self.node(index).first_child != none) {
+                            try pending.append(
+                                self.gpa,
+                                .{ .enter = self.node(index).first_child },
+                            );
+                        }
+                    } else switch (data) {
+                        .text => try events.append(self.gpa, .{
+                            .span = span,
+                            .data = .{ .text = self.textBytes(index) },
                         }),
-                        .html => |html| try events.append(self.scratch, .{
-                            .span = self.node(index).span,
-                            .data = .{ .html = html },
+                        .html => try events.append(self.gpa, .{
+                            .span = span,
+                            .data = .{ .html = self.htmlBytes(index) },
                         }),
-                        .soft_break => try events.append(self.scratch, .{
-                            .span = self.node(index).span,
+                        .soft_break => try events.append(self.gpa, .{
+                            .span = span,
                             .data = .soft_break,
                         }),
-                        .hard_break => try events.append(self.scratch, .{
-                            .span = self.node(index).span,
+                        .hard_break => try events.append(self.gpa, .{
+                            .span = span,
                             .data = .hard_break,
                         }),
-                        .root => unreachable,
+                        else => unreachable,
                     }
                 },
             }
         }
-        return events.toOwnedSlice(self.scratch);
+        return events.toOwnedSlice(self.gpa);
     }
 
     const Frame = union(enum) { enter: u32, exit: u32 };
@@ -1595,6 +1695,7 @@ test "emphasis links code and references produce nested events" {
         100000,
         false,
     );
+    defer testing.allocator.free(events);
     try testing.expect(events[0].data.enter == .emphasis);
     try testing.expect(events[1].data == .text);
     try testing.expect(events[2].data.enter == .strong);
@@ -1633,6 +1734,7 @@ test "GFM autolinks and strikethrough" {
         100000,
         false,
     );
+    defer testing.allocator.free(events);
     var links: u32 = 0;
     var strikes: u32 = 0;
     for (events) |event| {
