@@ -117,6 +117,15 @@ KNOWN_DIVERGENCES = [
         "reason": "the prose allows hyphens in a domain segment with no position rule; cmark-gfm rejects a leading hyphen",
     },
     {
+        "name": "domain-leading-underscore",
+        "mode": "gfm",
+        "input": "http://_..b\n",
+        "ours": "<p><a href=\"http://_..b\">http://_..b</a></p>\n",
+        "oracle": "<p>http://_..b</p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "the prose allows underscores outside the last two domain segments; cmark-gfm rejects a leading underscore",
+    },
+    {
         "name": "protocol-autolink-span-dot",
         "mode": "gfm",
         "input": ".mailto:a@b.c\n",
@@ -187,6 +196,15 @@ KNOWN_DIVERGENCES = [
         "oracle": "<p>b@c.d@</p>\n",
         "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
         "reason": "the prose does not order candidates when several @ appear; cmark-gfm drops it",
+    },
+    {
+        "name": "email-multiple-at-entity",
+        "mode": "gfm",
+        "input": "b@&#x41;.b@\n",
+        "ours": "<p><a href=\"mailto:b@A.b\">b@A.b</a>@</p>\n",
+        "oracle": "<p>b@A.b@</p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "the prose does not order candidates when several @ appear, including one from a character reference; cmark-gfm drops it",
     },
     {
         "name": "autolink-raw-source-entity",
@@ -722,6 +740,8 @@ def classify_gfm(doc, ours, oracle):
             return "www-empty-domain"
     if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
         return "domain-leading-hyphen"
+    if _whole(doc, r"[^\n]*https?://_[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
+        return "domain-leading-underscore"
     if re.fullmatch(r"(?:https?://|www\.)[^\s\r\n]*\\[^\s\r\n]*_[^\s\r\n]*\r?\n?", doc):
         if ours.count("<a href=") > oracle.count("<a href="):
             return "autolink-domain-backslash"
@@ -754,9 +774,12 @@ def classify_gfm(doc, ours, oracle):
     if re.fullmatch(r"(?:[A-Za-z0-9]+\s+)?[A-Za-z0-9._+-]+@\.[A-Za-z0-9._-]+\n?", doc):
         if oracle.count("mailto:") > ours.count("mailto:"):
             return "email-domain-leading-period"
-    if re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9._-]*@[A-Za-z0-9._-]*\n?", doc):
+    if re.fullmatch(
+        r"[A-Za-z0-9._+-]+@(?:[A-Za-z0-9._-]|&#(?:[xX][0-9A-Fa-f]+|[0-9]+);)*@[A-Za-z0-9._-]*\n?",
+        doc,
+    ):
         if ours != oracle:
-            return "email-multiple-at"
+            return "email-multiple-at-entity" if "&#" in doc else "email-multiple-at"
     if re.fullmatch(
         r"[^\r\n]+" + lines + r"[|\-: \t]*-[|\-: \t]*" + lines
         + r"[^\r\n]+" + lines + r"[|\-: \t]*-[|\-: \t]*" + lines + r"?",
@@ -1088,7 +1111,10 @@ def main():
                         js = commonmark_js(minimized)
                         core_ours = normalize_inputs(render_one(minimized, True))
                         core_oracle = cmark_plain(minimized)
-                        if (
+                        core_kind = classify_core(minimized, core_ours, core_oracle, js)
+                        if core_kind is not None:
+                            kind = core_kind
+                        elif (
                             js is not None
                             and core_oracle is not None
                             and tiebreak_equal(js, core_ours)
