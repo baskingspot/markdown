@@ -239,6 +239,9 @@ strings. That also keeps the block tree in memory. Measure it before a release.
     a period in the domain; cmark-gfm links a leading period.
   - vtab-table-delimiter: GFM §4.10 trims spaces in a delimiter row; cmark-gfm
     also treats vertical tab as space.
+  - table-prefix-unescaped-pipe: GFM §4.10 escapes pipes inside table cells;
+    cmark-gfm also strips the backslash from `\|` in the paragraph before a
+    table header, even in code spans and autolinks.
   - header-only-table-loose-list: CommonMark 0.31.2 §5.3 with GFM §4.10; a
     table delimiter row is not a blank line, but cmark-gfm counts it as one and
     makes a list around a header-only table loose.

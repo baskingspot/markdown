@@ -196,6 +196,15 @@ KNOWN_DIVERGENCES = [
         "reason": "a reference definition at paragraph start is consumed before the table starts; cmark-gfm leaves the line as a paragraph",
     },
     {
+        "name": "table-prefix-unescaped-pipe",
+        "mode": "gfm",
+        "input": "x `\\|` y\nb|c\n-|-\n",
+        "ours": "<p>x <code>\\|</code> y</p>\n<table>\n<thead>\n<tr>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead>\n</table>\n",
+        "oracle": "<p>x <code>|</code> y</p>\n<table>\n<thead>\n<tr>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead>\n</table>\n",
+        "source": "GFM 0.29-gfm §4.10 Tables (extension) with CommonMark 0.31.2 §6.8 Code spans",
+        "reason": "cmark-gfm unescapes \\| in the paragraph prefix before a table header; §4.10 only defines escaped pipes inside table cells",
+    },
+    {
         "name": "header-only-table-loose-list",
         "mode": "gfm",
         "input": "- a\n  x|y\n  -|-\n- b\n",
@@ -636,6 +645,12 @@ def is_loose_list_after_hr(doc, ours, oracle):
 
 def classify_gfm(doc, ours, oracle):
     """Named cmark-gfm divergences only, matched against the whole shrunk input."""
+    if re.fullmatch(
+        r"[^\r\n]*\\\|[^\r\n]*\r?\n[^\r\n]*\|[^\r\n]*\r?\n[|\-: \t]*-[|\-: \t]*\r?\n?",
+        doc,
+    ):
+        if "<table>" in ours and "<table>" in oracle and ours.count("\\|") > oracle.count("\\|"):
+            return "table-prefix-unescaped-pipe"
     if re.fullmatch(
         r"(?:"
         r"[-*+] [^\r\n]*\r?\n[ \t]+[^\r\n]*\|[^\r\n]*\r?\n[ \t]+[-: |]+\r?\n[-*+] [^\r\n]*\r?\n?"
