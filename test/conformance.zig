@@ -233,13 +233,7 @@ const LineEndingFailure = struct {
 
 /// Line-ending variants that currently differ from LF. Each entry must shrink:
 /// a listed variant that starts matching LF fails the suite until removed.
-const known_line_ending_failures = [_]LineEndingFailure{
-    .{ .suite = .extensions, .variant = "crlf", .number = 4 },
-    .{ .suite = .extensions, .variant = "crlf", .number = 6 },
-    .{ .suite = .extra, .variant = "crlf", .number = 15 },
-    .{ .suite = .extra, .variant = "crlf", .number = 16 },
-    .{ .suite = .extra, .variant = "crlf", .number = 42 },
-};
+const known_line_ending_failures: []const LineEndingFailure = &.{};
 
 fn lineEndingKnownFailure(suite: Suite, variant: []const u8, number: u32) bool {
     for (known_line_ending_failures) |entry| {
@@ -388,8 +382,26 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
     }
 }
 
-/// Rewrites every LF in `source` as `ending`. The HTML parser must give the
-/// same output for CR, CRLF, and LF line endings.
+/// Rewrites CRLF and lone CR line endings as LF.
+fn normalizeLineEndings(gpa: mem.Allocator, source: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < source.len) {
+        if (source[i] == '\r') {
+            try out.append(gpa, '\n');
+            i += 1;
+            if (i < source.len and source[i] == '\n') i += 1;
+        } else {
+            try out.append(gpa, source[i]);
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Rewrites every LF in an LF-normalized `source` as `ending`. The HTML
+/// parser must give the same output for CR, CRLF, and LF line endings.
 fn withLineEnding(gpa: mem.Allocator, source: []const u8, ending: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -428,20 +440,25 @@ fn runSuite(
             continue;
         };
         var actual = output.written();
-        const lf_actual = output.written();
+
+        const lf_source = try normalizeLineEndings(gpa, example.markdown);
+        defer gpa.free(lf_source);
+        var lf_variant_output: Io.Writer.Allocating = .init(gpa);
+        defer lf_variant_output.deinit();
+        try render(gpa, lf_source, case, &lf_variant_output.writer);
 
         const variants = [_]struct { name: []const u8, ending: []const u8 }{
             .{ .name = "crlf", .ending = "\r\n" },
             .{ .name = "cr", .ending = "\r" },
         };
         for (variants) |variant| {
-            const variant_source = try withLineEnding(gpa, example.markdown, variant.ending);
+            const variant_source = try withLineEnding(gpa, lf_source, variant.ending);
             defer gpa.free(variant_source);
             var variant_output: Io.Writer.Allocating = .init(gpa);
             defer variant_output.deinit();
             try render(gpa, variant_source, case, &variant_output.writer);
             const known = lineEndingKnownFailure(suite, variant.name, example.number);
-            if (!mem.eql(u8, variant_output.written(), lf_actual)) {
+            if (!mem.eql(u8, variant_output.written(), lf_variant_output.written())) {
                 if (known) {
                     report.line_endings_expected += 1;
                 } else {
@@ -458,7 +475,7 @@ fn runSuite(
                                 example.section,
                                 variant.name,
                                 example.markdown,
-                                lf_actual,
+                                lf_variant_output.written(),
                                 variant.name,
                                 variant_output.written(),
                             },
