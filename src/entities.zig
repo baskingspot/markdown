@@ -2150,7 +2150,7 @@ const entries = [_]Entry{
 /// not an HTML5 entity.
 pub fn lookup(name: []const u8) ?[]const u8 {
     var lo: u16 = 0;
-    var hi: u16 = entries.len;
+    var hi: u16 = @intCast(entries.len);
     while (lo < hi) {
         const mid: u16 = lo + (hi - lo) / 2;
         const entry = entries[mid];

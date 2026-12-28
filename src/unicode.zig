@@ -2001,7 +2001,7 @@ pub fn caseFold(cp: u21, out: *[max_case_fold_bytes]u8) []const u8 {
         return out[0..1];
     }
     var lo: u16 = 0;
-    var hi: u16 = case_fold.len;
+    var hi: u16 = @intCast(case_fold.len);
     while (lo < hi) {
         const mid: u16 = lo + (hi - lo) / 2;
         const entry = case_fold[mid];
@@ -2023,7 +2023,7 @@ pub fn caseFold(cp: u21, out: *[max_case_fold_bytes]u8) []const u8 {
 
 fn inRanges(ranges: []const Range, cp: u21) bool {
     var lo: u16 = 0;
-    var hi: u16 = ranges.len;
+    var hi: u16 = @intCast(ranges.len);
     while (lo < hi) {
         const mid: u16 = lo + (hi - lo) / 2;
         const range = ranges[mid];
