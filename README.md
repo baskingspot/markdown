@@ -31,6 +31,8 @@ A link can use a definition from the last line of the file, so `Parser` takes th
 try markdown.renderHtml(gpa, source, &out.writer, .{}, .untrusted);
 ```
 
+Cap the size of a source you did not write. Parse time grows linearly with it, but input built to be hostile can hold about 150 bytes of memory for each byte of source, and a very wide table about 600.
+
 For plain CommonMark, pass `.{ .extensions = .empty }` as the parser options.
 
 Not implemented:
