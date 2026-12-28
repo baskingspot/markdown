@@ -32,6 +32,16 @@ GFM is written against CommonMark 0.29. Where the two disagree, CommonMark 0.31.
 
 `test/gfm/extensions.txt` is copied verbatim. `test/conformance.zig` runs the table, strikethrough, autolink, tag filter, interop, and task list sections, and skips the three footnote sections because footnotes are not in the core. One autolink example expects `<IGNORE>` and accepts any output. The task list examples write `<input>` in cmark-gfm's attribute order, so the runner normalizes those tags to the published GFM order before comparing. The HTML output is filtered for the tag filter section.
 
+## commonmark-hs math extension tests
+
+- Upstream: https://github.com/jgm/commonmark-hs
+- Version: master commit `a28dbfb33e18423e392e01bff71bd8d0ea8fac02`, retrieved 2026-12-28
+- License: BSD-3-Clause, `license: BSD3` in `commonmark-extensions/commonmark-extensions.cabal`, notice in `test/math.LICENSE`
+- Source file: `commonmark-extensions/test/math.md`
+- Source SHA-256: `853edffa3bf636e7d2af37068c2c49b6469ac9d6fd3d0d1730aec6ec349ed065`
+
+`test/math.txt` is copied verbatim. `test/extensions.zig` runs every example against `Extension.math`.
+
 ## HTML5 named character references
 
 - Upstream: https://html.spec.whatwg.org/entities.json
