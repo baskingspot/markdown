@@ -1898,18 +1898,13 @@ fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
     var i = start;
     var periods: u32 = 0;
     var label_after_period = false;
-    var underscores_previous: u32 = 0;
-    var underscores_current: u32 = 0;
     while (i < end) : (i += 1) {
         const c = input[i];
         if (c == '\\') break;
         if (c == '_') {
             if (periods != 0 and i + 1 < end) label_after_period = true;
-            if (i + 1 < end) underscores_current += 1;
         } else if (c == '.') {
             if (i == start) return 0;
-            underscores_previous = underscores_current;
-            underscores_current = 0;
             periods += 1;
         } else if (!isHostCharacter(input, i, end) and c != '-') {
             break;
@@ -1918,9 +1913,36 @@ fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
         }
     }
     if (i == start) return 0;
-    if ((underscores_previous != 0 or underscores_current != 0) and periods <= 10) return 0;
+    var host_end = i;
+    while (host_end > start and input[host_end - 1] == '.') host_end -= 1;
+    if (underscoresInLastTwoSegments(input, start, host_end, end) and periods <= 10) {
+        return 0;
+    }
     if (allow_short or (periods != 0 and label_after_period)) return i - start;
     return 0;
+}
+
+/// The last two segments of the scanned host must not contain an underscore.
+/// Trailing periods are punctuation trimmed later, not empty segments.
+fn underscoresInLastTwoSegments(
+    input: []const u8,
+    start: u32,
+    host_end: u32,
+    content_end: u32,
+) bool {
+    var i = start;
+    var previous: u32 = 0;
+    var current: u32 = 0;
+    while (i < host_end) : (i += 1) {
+        const c = input[i];
+        if (c == '_') {
+            if (i + 1 < content_end) current += 1;
+        } else if (c == '.') {
+            previous = current;
+            current = 0;
+        }
+    }
+    return previous != 0 or current != 0;
 }
 
 fn isHostCharacter(input: []const u8, start: u32, end: u32) bool {
