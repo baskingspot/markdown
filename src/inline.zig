@@ -1437,55 +1437,64 @@ const Parser = struct {
         while (true) {
             const bytes = self.textBytes(index);
             const start = self.node(index).start;
-            const span_len = self.node(index).end - start;
+            const end = self.node(index).end;
             const is_decoded = self.roleOf(index) == .decoded;
             if (is_decoded) decoded = true;
             try text.appendSlice(self.gpa, bytes);
             var k: usize = 1;
             while (k <= bytes.len) : (k += 1) {
-                const offset = if (is_decoded)
-                    start + @as(u32, @intCast((@as(u64, @intCast(k)) * span_len) / bytes.len))
+                const offset = if (!is_decoded)
+                    start + @as(u32, @intCast(k))
+                else if (k == bytes.len)
+                    end
                 else
-                    start + @as(u32, @intCast(k));
+                    start + @as(u32, @intCast(
+                        (@as(u64, @intCast(k)) * (end - start)) / bytes.len,
+                    ));
                 try boundaries.append(self.gpa, offset);
             }
             if (index == last) break;
             index = self.node(index).next_sibling;
         }
         if (!decoded) return self.processPlainEmailRun(first, last, text.items, after);
-        const matched = findEmail(text.items) orelse return after;
-        const raw_start = boundaries.items[0];
-        const raw_end = boundaries.items[text.items.len];
-        if (matched.start != 0) {
-            const bytes = try self.arena.dupe(u8, text.items[0..matched.start]);
+        var cursor: usize = 0;
+        var matched_any = false;
+        while (findEmail(text.items[cursor..])) |relative| {
+            const match_start = cursor + relative.start;
+            const match_end = cursor + relative.end;
+            if (match_start != cursor) {
+                const bytes = try self.arena.dupe(u8, text.items[cursor..match_start]);
+                _ = try self.insertBefore(
+                    first,
+                    .{ .decoded_text = bytes },
+                    boundaries.items[cursor],
+                    boundaries.items[match_start],
+                );
+            }
+            const label = text.items[match_start..match_end];
+            const destination = if (relative.kind == .email)
+                try self.arena.print("mailto:{s}", .{label})
+            else
+                try self.arena.dupe(u8, label);
+            const start = boundaries.items[match_start];
+            const end = boundaries.items[match_end];
+            const link = try self.insertBefore(first, .{ .element = .{ .link = .{
+                .destination = destination,
+                .title = null,
+            } } }, start, end);
+            const label_bytes = try self.arena.dupe(u8, label);
+            _ = try self.insert(link, .{ .decoded_text = label_bytes }, start, end);
+            cursor = match_end;
+            matched_any = true;
+        }
+        if (!matched_any) return after;
+        if (cursor != text.items.len) {
+            const bytes = try self.arena.dupe(u8, text.items[cursor..]);
             _ = try self.insertBefore(
                 first,
                 .{ .decoded_text = bytes },
-                raw_start,
-                boundaries.items[matched.start],
-            );
-        }
-        const start = boundaries.items[matched.start];
-        const end = boundaries.items[matched.end];
-        const label = text.items[matched.start..matched.end];
-        const destination = if (matched.kind == .email)
-            try self.arena.print("mailto:{s}", .{label})
-        else
-            try self.arena.dupe(u8, label);
-        const link = try self.insertBefore(first, .{ .element = .{ .link = .{
-            .destination = destination,
-            .title = null,
-        } } }, start, end);
-        const label_bytes = try self.arena.dupe(u8, label);
-        _ = try self.insert(link, .{ .decoded_text = label_bytes }, start, end);
-        var post: u32 = none;
-        if (matched.end != text.items.len) {
-            const bytes = try self.arena.dupe(u8, text.items[matched.end..]);
-            post = try self.insertBefore(
-                first,
-                .{ .decoded_text = bytes },
-                end,
-                raw_end,
+                boundaries.items[cursor],
+                boundaries.items[text.items.len],
             );
         }
         index = first;
@@ -1495,7 +1504,7 @@ const Parser = struct {
             if (index == last) break;
             index = next;
         }
-        return if (post != none) post else after;
+        return after;
     }
 
     fn processPlainEmailRun(
