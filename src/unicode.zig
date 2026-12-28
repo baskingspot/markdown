@@ -1975,15 +1975,20 @@ const case_fold = [_]Fold{
 /// Returns true for a Unicode whitespace character: general category
 /// Zs, or tab, line feed, form feed, or carriage return.
 pub fn isWhitespace(cp: u21) bool {
-    return switch (cp) {
-        0x09, 0x0A, 0x0C, 0x0D => true,
-        else => inRanges(&whitespace, cp),
+    if (cp < 0x80) return switch (cp) {
+        0x09, 0x0A, 0x0C, 0x0D, 0x20 => true,
+        else => false,
     };
+    return inRanges(&whitespace, cp);
 }
 
 /// Returns true for a Unicode punctuation character: general category
 /// P or S.
 pub fn isPunctuation(cp: u21) bool {
+    if (cp < 0x80) return switch (cp) {
+        0x21...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0x7E => true,
+        else => false,
+    };
     return inRanges(&punctuation, cp);
 }
 

@@ -140,6 +140,7 @@ def unicode_punctuation_and_space():
     """Return (punctuation ranges, Zs ranges) from UnicodeData.txt."""
     punctuation = []
     spaces = []
+    ascii_categories = {}
     first_cp = None
     first_category = None
 
@@ -155,6 +156,8 @@ def unicode_punctuation_and_space():
         name = fields[1]
         category = fields[2]
         is_last = name.endswith(", Last>")
+        if cp < 0x80:
+            ascii_categories[cp] = category
         if first_cp is not None:
             if not is_last:
                 sys.exit(f"UnicodeData range at {first_cp:#x} has no Last entry")
@@ -176,6 +179,28 @@ def unicode_punctuation_and_space():
             add(punctuation, cp, cp)
     if first_cp is not None:
         sys.exit("UnicodeData ends inside a First/Last range")
+
+    # The generated Zig has an ASCII fast path. Keep its answers tied to the
+    # same UnicodeData categories so a Unicode update cannot make them drift.
+    def ascii_whitespace(cp):
+        return cp in (0x09, 0x0A, 0x0C, 0x0D, 0x20)
+
+    def ascii_punctuation(cp):
+        return (
+            0x21 <= cp <= 0x2F
+            or 0x3A <= cp <= 0x40
+            or 0x5B <= cp <= 0x60
+            or 0x7B <= cp <= 0x7E
+        )
+
+    for cp in range(0x80):
+        category = ascii_categories.get(cp)
+        if category is None:
+            sys.exit(f"UnicodeData is missing ASCII code point {cp:#x}")
+        if (category == "Zs" or cp in (0x09, 0x0A, 0x0C, 0x0D)) != ascii_whitespace(cp):
+            sys.exit(f"ASCII whitespace fast path disagrees at {cp:#x}")
+        if (category[0] in "PS") != ascii_punctuation(cp):
+            sys.exit(f"ASCII punctuation fast path disagrees at {cp:#x}")
     return punctuation, spaces
 
 
@@ -262,15 +287,20 @@ def write_unicode():
             "/// Returns true for a Unicode whitespace character: general category",
             "/// Zs, or tab, line feed, form feed, or carriage return.",
             "pub fn isWhitespace(cp: u21) bool {",
-            "    return switch (cp) {",
-            "        0x09, 0x0A, 0x0C, 0x0D => true,",
-            "        else => inRanges(&whitespace, cp),",
+            "    if (cp < 0x80) return switch (cp) {",
+            "        0x09, 0x0A, 0x0C, 0x0D, 0x20 => true,",
+            "        else => false,",
             "    };",
+            "    return inRanges(&whitespace, cp);",
             "}",
             "",
             "/// Returns true for a Unicode punctuation character: general category",
             "/// P or S.",
             "pub fn isPunctuation(cp: u21) bool {",
+            "    if (cp < 0x80) return switch (cp) {",
+            "        0x21...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0x7E => true,",
+            "        else => false,",
+            "    };",
             "    return inRanges(&punctuation, cp);",
             "}",
             "",
