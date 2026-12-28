@@ -195,11 +195,39 @@ strings. That also keeps the block tree in memory. Measure it before a release.
 - A differential run against cmark 0.31.2 and cmark-gfm. Both are in the dev
   shell only. The examples do not cover much: the first review of the link and
   tag scanners found six wrong results that no example catches.
-- Two cmark-gfm results are named divergences, where the spec wins. Its
-  strikethrough scanner drops `_` emphasis that CommonMark 0.31.2 parses
-  (`d~_c_`); strikethrough is additive. It renders a link reference definition
-  line as a paragraph before a following table (`[A]:()()\n)||/\n--|-|-`);
-  CommonMark §4.7 consumes the definition.
+- cmark-gfm named divergences, where the spec wins (`tools/check_differential.py`):
+  - comment-trailing-dash: CommonMark 0.31.2 §4.6 allows a comment ending in
+    dashes before `-->`; cmark rejects it.
+  - tasklist-any-x: GFM §5.3 uses the leading task marker; cmark-gfm checks any
+    `[x]` on the item line.
+  - www-empty-domain: GFM §6.9 needs a valid domain after `www.`; cmark-gfm
+    links a truncated `www` before punctuation.
+  - refdef-before-table: CommonMark §4.7 consumes a reference definition before
+    a table; cmark-gfm leaves the line as a paragraph.
+  - strikethrough-breaks-emphasis: CommonMark §6.2 and GFM §6.5; strikethrough
+    is additive, and cmark-gfm drops `_` emphasis.
+  - domain-leading-hyphen: GFM §6.9 allows hyphens in a domain segment with no
+    position rule; cmark-gfm rejects a leading hyphen.
+  - loose-list-after-thematic-break: CommonMark §5.3 makes a list loose when a
+    blank line separates two blocks of an item; cmark keeps it tight after a
+    thematic break.
+  - table-after-failed-delimiter: GFM §4.10 accepts a valid table after a failed
+    delimiter-looking row; cmark-gfm refuses it.
+  - autolink-raw-entity: CommonMark §2.5 with GFM §6.9; entities decode before
+    the autolink, where cmark-gfm keeps the raw entity.
+  - autolink-angle-bracket-boundary: GFM §6.9 starts extended autolinks only
+    after line start, whitespace, `*`, `_`, `~`, or `(`; cmark-gfm also links
+    after `<`.
+  - xmpp-resource: GFM §6.9 limits an xmpp resource to one `/` and allows `@`
+    and `.`; cmark-gfm differs on both.
+  - protocol-autolink: GFM §6.9 adds the scheme after a valid email; cmark-gfm
+    swallows preceding punctuation and links an empty local part.
+  - email-multiple-at: GFM §6.9 does not order candidates when several `@`
+    appear; cmark-gfm drops the address.
+  - email-domain-leading-period: GFM §6.9 requires one or more characters before
+    a period in the domain; cmark-gfm links a leading period.
+  - vtab-table-delimiter: GFM §4.10 trims spaces in a delimiter row; cmark-gfm
+    also treats vertical tab as space.
 - Fuzzing over the stream's properties: nesting, span order and containment,
   complete table rows, equal streams for equal input, and `Document.events`
   equal to the parser's events.

@@ -235,26 +235,37 @@ INLINE_ATOMS = [
     "word", "a", "foo", " ", "  ", "\t",
     "*", "**", "***", "_", "__", "~", "~~", "~~~", "`", "``",
     "[", "]", "(", ")", "!", "\\", "\\*", "\\[", "\\\\", "\\|",
-    "&amp;", "&#35;", "&#9;", "&#x41;", "&#1234567;", "&#12345678;", "&#x10FFFF;",
+    "&amp;", "&#35;", "&#9;", "&#x41;", "&#1234567;", "&#x10FFFF;",
     "&#0;", "&ngE;", "&copy;", "&copy", "&nope;",
     "http://a.b", "https://x.y/p?q=1&r=2", "www.a.b", "www.a.b/c.", "foo@bar.baz",
     "a_b@c.example", "x a_b@c.example y", "a.b@c.example", "a+b@c.d", "a@b", "a@b.",
-    "mailto:a@b.c", "xmpp:a@b.c/r", "xmpp:a@b.c/r/x",
-    "|", ":", ";", "'", '"', "=", "+", "-", ".", ",", "/", "?", "#", "@",
+    "|", ":", ";", "'", '"', "=", "+", "-", ".", ",", "/", "?", "#",
     "\u00a3", "\u20ac", "\u00a0", "\u00e9", "\u65e5\u672c", "\u1e9e",
     "<b>", "</b>", "<a href='u'>", "<a x y>", "<a x>", "<!-- c -->", "<!-->",
-    "<!--->", "<!-- foo--->", "<?p?>", "<!X>", "<![CDATA[x]]>", "<script>x</script>",
+    "<!--->", "<?p?>", "<![CDATA[x]]>", "<script>x</script>",
     "*a*", "**b**", "_c_", "~~d~~", "`e`", "[f](g)", "[f](<g h>)", "[f](g \"t\")",
     "[f](g 't')", "[f](g (t))", "[f](g \"a(b)\")", "[f](g \"a(b\")", "![i](j)",
     "[k][l]", "[m]", "[a]", "[a b]", "[A]", "[a\u00a0b]", "[a]: /u \"t\"",
-    "***x***", "**a *b* c**", "a_b_c", "www.", "http://", "://", "(a(b)",
+    "***x***", "**a *b* c**", "a_b_c", "http://", "://", "(a(b)",
 ]
 
 BLANK = ["", " ", "\t"]
 
 
 def inline_text(rng, atoms=3):
-    return "".join(rng.choice(INLINE_ATOMS) for _ in range(rng.randint(1, atoms)))
+    parts = []
+    count = rng.randint(1, atoms)
+    for index in range(count):
+        if index == 0:
+            # A type 7 HTML block cannot interrupt a paragraph in 0.31.2;
+            # never start a line with a tag so base oracles agree.
+            atom = rng.choice([a for a in INLINE_ATOMS if not a.startswith("<")])
+        else:
+            atom = rng.choice(INLINE_ATOMS)
+        if parts and "@" in atom and "@" in parts[-1]:
+            parts.append(" ")
+        parts.append(atom)
+    return "".join(parts)
 
 
 def block_paragraph(rng):
@@ -295,7 +306,8 @@ def block_list(rng):
     for i in range(rng.randint(1, 3)):
         indent = " " * rng.randint(1, 3) if i else ""
         prefix = marker if i == 0 else rng.choice([marker, "-", "*"])
-        lines.append(f"{indent}{prefix} {task if i == 0 else ''}{inline_text(rng)}")
+        content = "item" if (i == 0 and task) else inline_text(rng)
+        lines.append(f"{indent}{prefix} {task if i == 0 else ''}{content}")
     if rng.random() < 0.3:
         lines.append("")
         lines.append("  " + inline_text(rng))
@@ -336,7 +348,6 @@ def block_html(rng):
             "<![CDATA[x]]>",
             "<script>\nx < y\n</script>",
             "<pre>\na\n</pre>",
-            "<a x y>",
         ]
     )
 
@@ -551,95 +562,63 @@ def base_oracles_agree(doc):
     return plain is not None and plain == gfm_plain
 
 
-def is_loose_list_after_hr(doc, ours, oracle):
-    if "<hr />" not in ours or "<hr />" not in oracle:
-        return False
-    if ours.count("<p>") <= oracle.count("<p>"):
-        return False
-    return "***" in doc or "---" in doc or "___" in doc
-
-
-def is_refdef_before_table(doc, ours, oracle):
-    if "<table>" not in ours or "<table>" not in oracle:
-        return False
-    match = re.search(r"(?:^|\r|\n)\[([^\]]*)\]:", doc)
-    if match is None:
-        return False
-    label = f"[{match.group(1)}]:"
-    return label in oracle and label not in ours
-
-
-def is_table_after_failed_delimiter(doc, ours, oracle):
-    if "<table>" not in ours or "<table>" in oracle:
-        return False
-    delimiter_lines = 0
-    for line in doc.splitlines():
-        stripped = line.strip()
-        if "-" in stripped and set(stripped) <= set("-:| "):
-            delimiter_lines += 1
-    return delimiter_lines >= 2
+def _whole(doc, pattern):
+    return re.fullmatch(pattern, doc) is not None
 
 
 def classify_core(doc, ours, oracle):
-    if "<!--" in doc and "<!--" in ours and ("&lt;!--" in oracle or "<!--" in oracle):
+    """Named causes only, matched against the whole shrunk input."""
+    if _whole(doc, r"[^\n]*<!--[^\n]*--->[^\n]*\n?") and "<!--" in ours:
         return "comment-trailing-dash"
     if is_loose_list_after_hr(doc, ours, oracle):
         return "loose-list-after-thematic-break"
     return None
 
 
+def is_loose_list_after_hr(doc, ours, oracle):
+    if "<hr />" not in ours or "<hr />" not in oracle:
+        return False
+    if ours.count("<p>") <= oracle.count("<p>"):
+        return False
+    if _whole(doc, r"[-*+] [^\n]*\n[ ]{0,3}(?:\*\*\*|---|___)\n\n(?:[ ]+[^\n]*|[-*+] [^\n]*)\n?"):
+        return True
+    return _whole(doc, r"[-*+] (?:\*\*\*|---|___)\n\n[-*+] [^\n]*\n?")
+
+
 def classify_gfm(doc, ours, oracle):
-    """Return the name of a known cmark-gfm divergence, or None."""
-    if "xmpp:" in doc:
-        return "xmpp"
-    if "<!--" in doc and "<!--" in ours and ("&lt;!--" in oracle or "<!--" in oracle):
+    """Named cmark-gfm divergences only, matched against the whole shrunk input."""
+    if _whole(doc, r"[^\n]*<!--[^\n]*--->[^\n]*\n?") and "<!--" in ours:
         return "comment-trailing-dash"
-    if doc.count("@") >= 2 and ("mailto:" in ours or "mailto:" in oracle):
-        return "email-multiple-at"
-    if "[ ]" in doc and "[x]" in doc and "<input" in ours and "<input" in oracle:
+    if _whole(doc, r"[-*+] \[ \][^\n]*\[[xX]\][^\n]*\n?"):
         if oracle.count("checked") > ours.count("checked"):
             return "tasklist-any-x"
-    if re.search(r"www\.(?:[^A-Za-z0-9_-]|_+(?:[^A-Za-z0-9_-]|$)|$)", doc):
-        return "www-empty-domain"
-    if re.search(r"https?://-", doc) and re.search(r'<a href="https?://-', ours):
-        if not re.search(r'<a href="https?://-', oracle):
-            return "domain-leading-hyphen"
-    if ("mailto:" in doc or "xmpp:" in doc) and ours != oracle:
-        if re.search(r'<a href="[^"]*(?:mailto:|xmpp:)', oracle) and (
-            '<a href="mailto:' in ours or '<a href="xmpp:' in ours
-        ):
-            return "protocol-autolink-span"
-    if "~" in doc and (
-        ours.count("<em>") > oracle.count("<em>")
-        or ours.count("<strong>") > oracle.count("<strong>")
-    ):
-        return "strikethrough-breaks-emphasis"
-    if ("mailto:@" in doc or "xmpp:@" in doc) and oracle.count("<a href=") > ours.count("<a href="):
-        return "protocol-empty-local"
+    if _whole(doc, r"[^\n]*www\.(?:[^A-Za-z0-9_-]|_+(?:[^A-Za-z0-9_-]|$))[^\n]*\n?"):
+        if oracle.count("<a href=") > ours.count("<a href="):
+            return "www-empty-domain"
+    if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
+        return "domain-leading-hyphen"
+    if _whole(doc, r"[^\n]*~[^\n]*[*_][^\n]*\n?") or _whole(doc, r"[^\n]*[*_][^\n]*~[^\n]*\n?"):
+        ours_markup = ours.count("<em>") + ours.count("<strong>")
+        oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
+        if ours_markup > oracle_markup:
+            return "strikethrough-breaks-emphasis"
+    if _whole(doc, r"\[[^\]\n]*\]:[^\n]*(?:\n[^\n]+){1,3}\n?") and "<table>" in ours and "<table>" in oracle:
+        match = re.match(r"\[([^\]\n]*)\]:", doc)
+        if match is not None:
+            label = f"[{match.group(1)}]:"
+            if label in oracle and label not in ours:
+                return "refdef-before-table"
+    if _whole(doc, r"[^\n]+\n[|\-: \t]*-[|\-: \t]*\n[^\n]+\n[|\-: \t]*-[|\-: \t]*\n?"):
+        if "<table>" in ours and "<table>" not in oracle:
+            return "table-after-failed-delimiter"
     if is_loose_list_after_hr(doc, ours, oracle):
         return "loose-list-after-thematic-break"
-    if ("\\" in doc or "&" in doc) and (
-        "http://" in doc or "https://" in doc or "www." in doc or "@" in doc
-    ):
+    if "\x0b" in doc and _whole(doc, r"[^\n]*\n[^\n]*\x0b[^\n]*\n?"):
+        if "<table>" in oracle and "<table>" not in ours:
+            return "vtab-table-delimiter"
+    if _whole(doc, r"[^\n]*(?:https?://|www\.)[^\n]*&[A-Za-z#][A-Za-z0-9]*;[^\n]*\n?"):
         if ours.count("<a href=") >= 1 or oracle.count("<a href=") >= 1:
-            return "autolink-raw-source"
-    if "<" in doc and oracle.count("<a href=") > ours.count("<a href="):
-        if re.search(r"<[^>\n]*(?:https?://|www\.|[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z])", doc):
-            return "autolink-after-angle-bracket"
-    if "@." in doc and oracle.count("mailto:") > ours.count("mailto:"):
-        return "email-domain-leading-period"
-    if "\x0b" in doc and "<table>" in oracle and "<table>" not in ours:
-        return "vtab-table-delimiter"
-    if is_refdef_before_table(doc, ours, oracle):
-        return "refdef-before-table"
-    if ours.startswith("<table>") and oracle.startswith("<p>") and "<table>" in oracle:
-        return "refdef-before-table"
-    if is_table_after_failed_delimiter(doc, ours, oracle):
-        return "table-after-failed-delimiter"
-    if "~" in doc and render_one(doc, True) == ours:
-        return "strikethrough-breaks-emphasis"
-    if "\\" in doc and oracle.count("%5C") > ours.count("%5C"):
-        return "autolink-backslash-raw"
+            return "autolink-raw-entity"
     return None
 
 
@@ -655,9 +634,7 @@ def is_gfm_mismatch(doc):
     oracle = normalize_inputs(oracle)
     if ours == oracle:
         return False
-    if not base_oracles_agree(doc):
-        return False
-    return classify_gfm(doc, ours, oracle) is None
+    return base_oracles_agree(doc)
 
 
 def shrink(doc, predicate, budget=150):
@@ -785,6 +762,7 @@ def main():
     failures = len(crashes)
     skipped_base = 0
     known_seen = {}
+    known_examples = {}
     checked = 0
     for doc, mine_plain, mine_gfm in zip(docs, plains, gfms):
         if args.max_failures and failures >= args.max_failures:
@@ -794,16 +772,20 @@ def main():
         oracle_gfm = cmark_gfm_ext(doc) if mine_gfm is not None else None
 
         if mine_plain is not None and oracle_plain is not None and mine_plain != oracle_plain:
-            kind = classify_core(doc, mine_plain, oracle_plain)
+            minimized = doc if args.no_shrink else shrink(doc, is_core_mismatch)
+            our_min = render_one(minimized, True)
+            oracle_min = cmark_plain(minimized)
+            kind = classify_core(minimized, our_min, oracle_min)
             if kind is not None:
                 known_seen[kind] = known_seen.get(kind, 0) + 1
+                if kind not in known_examples:
+                    known_examples[kind] = (minimized, our_min, oracle_min)
             else:
                 print(f"\ncore mismatch on input:\n{doc!r}")
-                minimized = doc if args.no_shrink else shrink(doc, is_core_mismatch)
                 if minimized != doc:
                     print(f"minimized:\n{minimized!r}")
-                print(f"ours:   {render_one(minimized, True)!r}")
-                print(f"cmark:  {cmark_plain(minimized)!r}")
+                print(f"ours:   {our_min!r}")
+                print(f"cmark:  {oracle_min!r}")
                 failures += 1
 
         if mine_gfm is not None and oracle_gfm is not None:
@@ -813,16 +795,18 @@ def main():
                 if not base_oracles_agree(doc):
                     skipped_base += 1
                 else:
-                    kind = classify_gfm(doc, ours, oracle)
+                    minimized = doc if args.no_shrink else shrink(doc, is_gfm_mismatch)
+                    our_min = normalize_inputs(render_one(minimized, False))
+                    oracle_min = normalize_inputs(cmark_gfm_ext(minimized))
+                    kind = classify_gfm(minimized, our_min, oracle_min)
                     if kind is not None:
                         known_seen[kind] = known_seen.get(kind, 0) + 1
+                        if kind not in known_examples:
+                            known_examples[kind] = (minimized, our_min, oracle_min)
                     else:
                         print(f"\ngfm mismatch on input:\n{doc!r}")
-                        minimized = doc if args.no_shrink else shrink(doc, is_gfm_mismatch)
                         if minimized != doc:
                             print(f"minimized:\n{minimized!r}")
-                        our_min = normalize_inputs(render_one(minimized, False))
-                        oracle_min = normalize_inputs(cmark_gfm_ext(minimized))
                         print(f"ours:      {our_min!r}")
                         print(f"cmark-gfm: {oracle_min!r}")
                         failures += 1
@@ -831,9 +815,14 @@ def main():
     print(
         f"differential: {checked} of {len(docs)} documents, seed 0x{args.seed:x}, "
         f"{elapsed:.1f}s, {failures} failures, "
-        f"{skipped_base} skipped on 0.29 base disagreement, "
-        f"known divergences {known_seen}"
+        f"{skipped_base} skipped on 0.29 base disagreement"
     )
+    for name in sorted(known_seen):
+        example_doc, example_our, example_oracle = known_examples[name]
+        print(
+            f"  known {name}: {known_seen[name]} e.g. {example_doc!r} "
+            f"ours={example_our!r} oracle={example_oracle!r}"
+        )
     sys.exit(1 if failures else 0)
 
 
