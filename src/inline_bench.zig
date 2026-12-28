@@ -58,6 +58,10 @@ pub fn benchmarkInlineReferences(b: *testingx.B) !void {
     try parse(b, comptime input.repeat("&amp;\\*", 1000));
 }
 
+pub fn benchmarkInlineMath(b: *testingx.B) !void {
+    try parse(b, input.math);
+}
+
 fn parse(b: *testingx.B, source: []const u8) !void {
     const gpa = b.allocator;
     var setup: ArenaAllocator = .init(gpa);

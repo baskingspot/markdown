@@ -38,14 +38,31 @@ pub fn benchmarkBlockNestedItems(b: *testingx.B) !void {
     try parse(b, source);
 }
 
+pub fn benchmarkBlockFootnotes(b: *testingx.B) !void {
+    try parseWith(b, input.footnotes, .initOne(.footnotes));
+}
+
 fn parse(b: *testingx.B, source: []const u8) !void {
+    try parseWith(b, source, .full);
+}
+
+fn parseWith(
+    b: *testingx.B,
+    source: []const u8,
+    extensions: block.Extensions,
+) !void {
     b.setBytes(@intCast(source.len));
     b.reportAllocs();
     var arena: ArenaAllocator = .init(b.allocator);
     defer arena.deinit();
     while (try b.loop()) {
         _ = arena.reset(.retain_capacity);
-        var tree = try block.parse(arena.allocator(), b.allocator, b.blackBox(source), .full);
+        var tree = try block.parse(
+            arena.allocator(),
+            b.allocator,
+            b.blackBox(source),
+            extensions,
+        );
         defer tree.deinit(b.allocator);
         b.keepAlive(tree.nodes.len);
     }

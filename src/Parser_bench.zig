@@ -7,7 +7,23 @@ const testingx = @import("testingx");
 
 const input = @import("bench_input.zig");
 const HtmlWriter = @import("HtmlWriter.zig");
+const options = @import("options.zig");
 const Parser = @import("Parser.zig");
+
+const gfm_math: std.EnumSet(options.Extension) = .initMany(&[_]options.Extension{
+    .tables,
+    .strikethrough,
+    .autolinks,
+    .task_items,
+    .math,
+});
+const gfm_footnotes: std.EnumSet(options.Extension) = .initMany(&[_]options.Extension{
+    .tables,
+    .strikethrough,
+    .autolinks,
+    .task_items,
+    .footnotes,
+});
 
 pub fn benchmarkParseSpec(b: *testingx.B) !void {
     try parse(b, input.spec, .{ .extensions = .empty });
@@ -26,6 +42,29 @@ pub fn benchmarkParseTable(b: *testingx.B) !void {
     try parse(b, input.table, .{});
 }
 
+/// README-shaped prose, tables, lists, quotes, and fences parsed with the
+/// default GFM set. The real 2 MB skink corpus is measured externally.
+pub fn benchmarkParseCorpus(b: *testingx.B) !void {
+    try parse(b, input.corpus, .{});
+}
+
+/// Inline and display math over prose, with the math extension enabled.
+pub fn benchmarkParseMath(b: *testingx.B) !void {
+    try parse(b, input.math, .{ .extensions = gfm_math });
+}
+
+/// The same extension on prose without dollar signs: the scanner must be
+/// nearly free.
+pub fn benchmarkParseMathProse(b: *testingx.B) !void {
+    try parse(b, input.math_prose, .{ .extensions = gfm_math });
+}
+
+/// Footnote definitions, duplicate labels, and references with the footnotes
+/// extension enabled.
+pub fn benchmarkParseFootnotes(b: *testingx.B) !void {
+    try parse(b, input.footnotes, .{ .extensions = gfm_footnotes });
+}
+
 pub fn benchmarkRenderSpec(b: *testingx.B) !void {
     b.setBytes(input.spec.len);
     b.reportAllocs();
@@ -39,13 +78,13 @@ pub fn benchmarkRenderSpec(b: *testingx.B) !void {
     }
 }
 
-fn parse(b: *testingx.B, source: []const u8, options: Parser.Options) !void {
+fn parse(b: *testingx.B, source: []const u8, parser_options: Parser.Options) !void {
     b.setBytes(@intCast(source.len));
     b.reportAllocs();
     var events: u64 = 0;
     defer b.keepAlive(events);
     while (try b.loop()) {
-        var parser: Parser = try .init(b.allocator, b.blackBox(source), options);
+        var parser: Parser = try .init(b.allocator, b.blackBox(source), parser_options);
         defer parser.deinit();
         while (try parser.next()) |_| events +%= 1;
     }
