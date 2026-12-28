@@ -53,4 +53,4 @@ GFM is written against CommonMark 0.29. Where the two disagree, CommonMark 0.31.
 
 ## Differential oracles
 
-The dev shell provides `cmark` 0.31.2 and `cmark-gfm` 0.29.0.gfm.13 from nixpkgs, under BSD-2-Clause, for `tools/check_differential.py`. They are development tools only. Neither is linked into the library, a consumer's build, or the package archive.
+The dev shell provides `cmark` 0.31.2 and `cmark-gfm` 0.29.0.gfm.13 from nixpkgs, under BSD-2-Clause, for `tools/check_differential.py` and `tools/pathological.py`. They are development tools only. Neither is linked into the library, a consumer's build, or the package archive. `tools/pathological.py` adapts the test cases from cmark-gfm's `test/pathological_tests.py`, Copyright (c) 2014 John MacFarlane, BSD-2-Clause.

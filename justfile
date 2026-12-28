@@ -31,6 +31,18 @@ fuzz BUDGET="10K":
         exit 1
     fi
 
+[doc("Differential run against cmark 0.31.2 and cmark-gfm on generated Markdown fragments")]
+[group("test")]
+diff COUNT="300":
+    zig build render
+    python3 tools/check_differential.py --count {{ quote(COUNT) }}
+
+[doc("Pathological inputs from cmark-gfm, each with a timeout")]
+[group("test")]
+pathological TIMEOUT="5":
+    zig build render
+    python3 tools/pathological.py --timeout {{ quote(TIMEOUT) }}
+
 [doc("Regenerate src/entities.zig and src/unicode.zig from the pinned upstream data")]
 [group("build")]
 tables:
