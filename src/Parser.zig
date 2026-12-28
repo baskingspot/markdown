@@ -215,13 +215,12 @@ fn prepareTableCell(self: *Parser, content: block.Content) Allocator.Error!block
     const base = content.lines[0].start;
     var offset = content.start;
     while (offset < content.end) {
-        const c = content.bytes[offset];
-        if (c == '\\' and offset + 1 < content.end and content.bytes[offset + 1] == '|') {
-            offset += 1;
-            continue;
-        }
-        try bytes.append(arena, c);
+        // An escaped pipe maps to its backslash, so a span that starts at the
+        // pipe covers both bytes, and one that ends there covers neither.
         try map.append(arena, base + offset);
+        if (content.bytes[offset] == '\\' and offset + 1 < content.end and
+            content.bytes[offset + 1] == '|') offset += 1;
+        try bytes.append(arena, content.bytes[offset]);
         offset += 1;
     }
     try map.append(arena, base + content.end);
@@ -579,4 +578,24 @@ fn eventString(event: Event) []const u8 {
         },
         else => "",
     };
+}
+
+test "a span covers the backslash of an escaped pipe" {
+    const source = "a|b\n-|-\n\\|x*y*\\||`\\|`\n";
+    var parser: Parser = try .init(testing.allocator, source, .{});
+    defer parser.deinit();
+    const Want = struct { u32, u32, []const u8 };
+    const wants = [_]Want{
+        .{ 0, 1, "a" },   .{ 2, 3, "b" },   .{ 8, 11, "|x" },
+        .{ 12, 13, "y" }, .{ 14, 16, "|" }, .{ 18, 20, "|" },
+    };
+    var index: usize = 0;
+    while (try parser.next()) |event| {
+        if (event.data != .text) continue;
+        const start, const end, const text = wants[index];
+        try testing.expectEqual(Event.Span.init(start, end), event.span);
+        try testing.expectEqualStrings(text, event.data.text);
+        index += 1;
+    }
+    try testing.expectEqual(wants.len, index);
 }
