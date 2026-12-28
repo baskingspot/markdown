@@ -211,6 +211,14 @@ fn buildEmailSpaced(gpa: Allocator, n: usize) ![]u8 {
     return buildRepeat(gpa, "a@b.c ", n);
 }
 
+fn buildManyTables(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "a|b\n-|-\nc|d\n\n", n);
+}
+
+fn buildManyRefs(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "x\n\n[a]: /u\n\n", n);
+}
+
 fn buildEmailTight(gpa: Allocator, n: usize) ![]u8 {
     return buildRepeat(gpa, "a@b.c", n);
 }
@@ -339,6 +347,8 @@ fn buildBacktickRuns(gpa: Allocator, n: usize) ![]u8 {
 }
 
 const shapes = [_]Shape{
+    .{ .name = "many-tables", .build = buildManyTables, .n = 2_000 },
+    .{ .name = "many-refdefs", .build = buildManyRefs, .n = 2_000 },
     .{ .name = "escape-merge", .build = buildEscapeRun, .n = 5_000 },
     .{ .name = "entity-merge", .build = buildEntityRun, .n = 5_000 },
     .{ .name = "emails-spaced", .build = buildEmailSpaced, .n = 2_500 },
