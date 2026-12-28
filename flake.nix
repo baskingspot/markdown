@@ -39,6 +39,9 @@
               # 0.29.0.gfm.13, the same lines as the two specs.
               cmark
               cmark-gfm
+              # commonmark.js 0.31.2 runs under node as the core tiebreaker
+              # in tools/check_differential.py, kept to the dev shell.
+              nodejs
             ];
           };
         };

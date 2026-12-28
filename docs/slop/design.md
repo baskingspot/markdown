@@ -26,12 +26,17 @@ When sources disagree, the first one in this list wins:
 4. The prose on the published GFM page.
 
 What cmark-gfm does with an input that none of these covers is evidence, not
-authority. Two results of the rule:
+authority. Three results of the rule:
 
 - `http://inlines` links, although the prose asks for a period in the domain,
   because `extensions.txt` expects the link. `www.` autolinks need the period.
 - `o@.o` does not link, although cmark-gfm links it. The prose asks for one or
   more characters before the period.
+- An extended URL needs no boundary before its scheme. `extensions.txt` expects
+  links after `"` and `'`, which outranks the §6.9 boundary list; that list
+  applies to `www.` autolinks only. A letter before the scheme joins the
+  scheme, and `<` still blocks the link because the published
+  `<http://foo.bar/baz bim>` example expects plain text.
 
 GFM names five extensions. Four change the parse: tables, strikethrough,
 autolinks, and task list items. The fifth, disallowed raw HTML, changes only the
@@ -228,6 +233,11 @@ strings. That also keeps the block tree in memory. Measure it before a release.
     a period in the domain; cmark-gfm links a leading period.
   - vtab-table-delimiter: GFM §4.10 trims spaces in a delimiter row; cmark-gfm
     also treats vertical tab as space.
+  - refdef-title-leak: CommonMark 0.31.2 §4.7 forbids any character after a
+    title; cmark rewinds the text but keeps the parsed title.
+  - refdef-loose-list: CommonMark 0.31.2 §5.3 counts a reference definition as
+    a block, so a blank line before it makes the item loose; cmark stays tight
+    at end of file or before a blank line.
 - Fuzzing over the stream's properties: nesting, span order and containment,
   complete table rows, equal streams for equal input, and `Document.events`
   equal to the parser's events.

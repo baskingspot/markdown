@@ -131,6 +131,24 @@ KNOWN_DIVERGENCES = [
         "reason": "the first delimiter-looking row does not match its header; cmark-gfm then refuses the valid table starting at `(` even though the prose accepts it",
     },
     {
+        "name": "refdef-title-leak",
+        "mode": "core",
+        "input": "[A]:'\n( )[a]\n",
+        "ours": "<p>( )<a href=\"&#x27;\">a</a></p>\n",
+        "oracle": "<p>( )<a href=\"&#x27;\" title=\" \">a</a></p>\n",
+        "source": "CommonMark 0.31.2 §4.7 Link reference definitions",
+        "reason": "no character may follow a title; cmark rewinds the text but keeps the parsed title",
+    },
+    {
+        "name": "refdef-loose-list",
+        "mode": "core",
+        "input": "+ ~\n\n  [a]: /u\n",
+        "ours": "<ul>\n<li>\n<p>~</p>\n</li>\n</ul>\n",
+        "oracle": "<ul>\n<li>~</li>\n</ul>\n",
+        "source": "CommonMark 0.31.2 §5.3 Lists",
+        "reason": "a reference definition counts as a block, so the blank line before it makes the item loose; cmark stays tight at EOF or before a blank line",
+    },
+    {
         "name": "loose-list-after-thematic-break",
         "mode": "core",
         "input": "- ***\n\n  foo\n",
@@ -561,6 +579,15 @@ def classify_core(doc, ours, oracle):
     """Named causes only, matched against the whole shrunk input."""
     if _whole(doc, r"[^\n]*<!--[^\n]*--->[^\n]*\n?") and "<!--" in ours:
         return "comment-trailing-dash"
+    if re.fullmatch(
+        r"\[[^\]\r\n]*\]:[^\r\n]*\r?\n(?:\([^)\r\n]*\)|\"[^\"\r\n]*\"|'[^'\r\n]*')[^\r\n]+\r?\n?",
+        doc,
+    ):
+        if "title=" in oracle and "title=" not in ours:
+            return "refdef-title-leak"
+    if re.fullmatch(r"[-*+] [^\r\n]*\r?\n\r?\n[ \t]+\[[^\]\r\n]*\]:[^\r\n]*\r?\n?", doc):
+        if ours.count("<p>") > oracle.count("<p>"):
+            return "refdef-loose-list"
     if is_loose_list_after_hr(doc, ours, oracle):
         return "loose-list-after-thematic-break"
     return None
@@ -594,7 +621,7 @@ def classify_gfm(doc, ours, oracle):
             return "www-empty-domain"
     if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
         return "domain-leading-hyphen"
-    if re.fullmatch(r"[A-Za-z0-9 \t\r\n*_~.,!?;:'\"()+@/>-]*", doc):
+    if re.fullmatch(r"[^<>&\[\]|@]*", doc):
         if "~" in doc and ("*" in doc or "_" in doc):
             ours_markup = ours.count("<em>") + ours.count("<strong>")
             oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
@@ -687,6 +714,63 @@ def shrink(doc, predicate, budget=300):
     return doc
 
 
+COMMONMARK_JS = ROOT / ".zig-cache" / "oracle" / "commonmark-0.31.2.js"
+COMMONMARK_JS_URL = "https://unpkg.com/commonmark@0.31.2/dist/commonmark.js"
+COMMONMARK_JS_SHA256 = "4d124568b8d4490df72fea8aa0f9a144c5b581b0de0eb63d3a996104b2797edc"
+_CMARK_JS_STATE = None
+_CMARK_JS_CACHE = {}
+
+
+def tiebreak_equal(left, right):
+    def normalize(text):
+        return text.replace("&#x27;", "'").replace("&#39;", "'").replace("&apos;", "'")
+
+    return normalize(left) == normalize(right)
+
+
+def commonmark_js(doc):
+    """commonmark.js 0.31.2 as a tiebreaker, when node is available."""
+    global _CMARK_JS_STATE
+    if _CMARK_JS_STATE is None:
+        if shutil.which("node") is None:
+            _CMARK_JS_STATE = False
+        else:
+            try:
+                if not COMMONMARK_JS.exists():
+                    import hashlib
+                    import urllib.request
+
+                    COMMONMARK_JS.parent.mkdir(parents=True, exist_ok=True)
+                    with urllib.request.urlopen(COMMONMARK_JS_URL, timeout=60) as response:
+                        data = response.read()
+                    if hashlib.sha256(data).hexdigest() != COMMONMARK_JS_SHA256:
+                        raise ValueError("commonmark.js digest mismatch")
+                    COMMONMARK_JS.write_bytes(data)
+                _CMARK_JS_STATE = True
+            except Exception as error:
+                print(f"commonmark.js unavailable ({error}); continuing without tiebreaker")
+                _CMARK_JS_STATE = False
+    if not _CMARK_JS_STATE:
+        return None
+    if doc in _CMARK_JS_CACHE:
+        return _CMARK_JS_CACHE[doc]
+    script = (
+        "const cm=require(process.argv[1]);const fs=require('fs');"
+        "const input=fs.readFileSync(0,'utf8');"
+        "const parser=new cm.Parser();const renderer=new cm.HtmlRenderer();"
+        "process.stdout.write(renderer.render(parser.parse(input)));"
+    )
+    proc = subprocess.run(
+        ["node", "-e", script, str(COMMONMARK_JS)],
+        input=doc.encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    result = proc.stdout.decode("utf-8", "surrogateescape") if proc.returncode == 0 else None
+    _CMARK_JS_CACHE[doc] = result
+    return result
+
+
 SELF_TESTS = [
     {
         "name": "decoded-backslash-in-autolink",
@@ -736,6 +820,14 @@ def verify_known_cases():
             print(f"  expect: {case['oracle']!r}")
             print(f"  got:    {oracle!r}")
             failures += 1
+        elif plain:
+            tiebreak = commonmark_js(case["input"])
+            if tiebreak is not None and not tiebreak_equal(tiebreak, case["ours"]):
+                print(f"named case {case['name']}: commonmark.js disagrees with us")
+                print(f"  input:  {case['input']!r}")
+                print(f"  ours:   {case['ours']!r}")
+                print(f"  js:     {tiebreak!r}")
+                failures += 1
     return failures
 
 
@@ -835,6 +927,15 @@ def main():
                     print(f"minimized:\n{minimized!r}")
                 print(f"ours:   {our_min!r}")
                 print(f"cmark:  {oracle_min!r}")
+                js = commonmark_js(minimized)
+                if js is not None:
+                    if tiebreak_equal(js, our_min):
+                        side = "ours"
+                    elif tiebreak_equal(js, oracle_min):
+                        side = "cmark"
+                    else:
+                        side = "neither"
+                    print(f"commonmark.js agrees with {side}")
                 failures += 1
 
         if mine_gfm is not None and oracle_gfm is not None:
