@@ -221,15 +221,28 @@ const Parser = struct {
 
     fn parseNewline(self: *Parser, start: u32) Allocator.Error!u32 {
         var spaces: u32 = 0;
+        var trailing: u32 = 0;
         if (self.node(0).last_child != none) {
             const last = self.node(0).last_child;
-            if (self.node(last).data == .text and self.node(last).role == .ordinary) {
+            if (self.node(last).data == .text and
+                (self.node(last).role == .ordinary or self.node(last).role == .decoded))
+            {
                 const text = self.node(last).data.text;
-                while (spaces < text.len and text[text.len - spaces - 1] == ' ') spaces += 1;
-                if (spaces != 0) self.trimTextEnd(last, spaces);
+                while (trailing < text.len and
+                    (text[text.len - trailing - 1] == ' ' or text[text.len - trailing - 1] == '\t'))
+                {
+                    if (text[text.len - trailing - 1] == ' ') spaces += 1;
+                    trailing += 1;
+                }
+                if (trailing != 0) self.trimTextEnd(last, trailing);
             }
         }
-        _ = try self.append(if (spaces >= 2) .hard_break else .soft_break, start, start + 1, 0);
+        _ = try self.append(
+            if (spaces >= 2) .hard_break else .soft_break,
+            start - trailing,
+            start + 1,
+            0,
+        );
         var end = start + 1;
         while (end < self.end and
             (self.content.bytes[end] == ' ' or self.content.bytes[end] == '\t'))
@@ -1381,15 +1394,18 @@ fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
     if (start >= end) return 0;
     var i = start;
     var periods: u32 = 0;
+    var label_after_period = false;
     var underscores_previous: u32 = 0;
     var underscores_current: u32 = 0;
     while (i < end) : (i += 1) {
         const c = input[i];
         if (c == '\\' and i + 1 < end) {
+            if (periods != 0) label_after_period = true;
             i += 1;
             continue;
         }
         if (c == '_') {
+            if (periods != 0) label_after_period = true;
             underscores_current += 1;
         } else if (c == '.') {
             if (i == start) return 0;
@@ -1398,11 +1414,13 @@ fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
             periods += 1;
         } else if (!isHostCharacter(input, i, end) and c != '-') {
             break;
+        } else if (periods != 0) {
+            label_after_period = true;
         }
     }
     if (i == start) return 0;
     if ((underscores_previous != 0 or underscores_current != 0) and periods <= 10) return 0;
-    if (allow_short or periods != 0) return i - start;
+    if (allow_short or (periods != 0 and label_after_period)) return i - start;
     return 0;
 }
 

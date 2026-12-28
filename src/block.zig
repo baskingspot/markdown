@@ -46,6 +46,7 @@ pub const Content = struct {
     lines: []const Line,
     start: u32,
     end: u32,
+    offsets: ?[]const u32 = null,
 
     pub fn slice(self: *const Content) []const u8 {
         return self.bytes[self.start..self.end];
@@ -64,6 +65,25 @@ pub const Content = struct {
     }
 
     fn sourceAt(self: *const Content, offset: u32, end: bool) u32 {
+        if (self.offsets) |offsets| {
+            if (self.lines.len == 0) return 0;
+            var low: usize = 0;
+            var high: usize = self.lines.len;
+            while (low < high) {
+                const middle = (low + high + 1) / 2;
+                if (offsets[middle] <= offset) low = middle else high = middle - 1;
+            }
+            var index = low;
+            if (!end and index + 1 < self.lines.len and offset == offsets[index + 1]) index += 1;
+            const line = self.lines[index];
+            const text_len = line.end - line.start;
+            const relative = offset - offsets[index];
+            if (relative < line.tab_spaces) return line.start - 1;
+            const text_relative = relative - line.tab_spaces;
+            if (end and text_relative == text_len) return line.end;
+            if (end and text_relative > text_len) return line.end + line.ending;
+            return line.start + text_relative;
+        }
         var output: u32 = 0;
         for (self.lines) |line| {
             const text_len = line.end - line.start;
@@ -90,6 +110,12 @@ pub const Tree = struct {
     lines: []Line,
     references: std.StringHashMapUnmanaged(Reference),
 
+    pub fn deinit(self: *Tree, gpa: Allocator) void {
+        if (self.nodes.len != 0) gpa.free(self.nodes);
+        if (self.lines.len != 0) gpa.free(self.lines);
+        self.* = undefined;
+    }
+
     pub fn node(self: *const Tree, index: Index) *const Node {
         return &self.nodes[@backingInt(index)];
     }
@@ -103,9 +129,17 @@ pub const Tree = struct {
         };
     }
 
-    pub fn content(self: *const Tree, value: BlockContent, gpa: Allocator, buffer: *ArrayList(u8)) Allocator.Error!Content {
+    pub fn content(
+        self: *const Tree,
+        value: BlockContent,
+        gpa: Allocator,
+        buffer: *ArrayList(u8),
+        offsets: *ArrayList(u32),
+    ) Allocator.Error!Content {
         const lines = self.lines[value.first .. value.first + value.count];
-        if (lines.len == 1 and lines[0].tab_spaces == 0 and directSourceLine(self.source, lines[0])) {
+        if (lines.len == 1 and lines[0].tab_spaces == 0 and
+            directSourceLine(self.source, lines[0]))
+        {
             return .{
                 .bytes = sourceLineBytes(self.source, lines[0]),
                 .lines = lines,
@@ -114,16 +148,20 @@ pub const Tree = struct {
             };
         }
         buffer.clearRetainingCapacity();
+        offsets.clearRetainingCapacity();
+        try offsets.append(gpa, 0);
         for (lines) |line| {
             try buffer.appendSlice(gpa, "   "[0..line.tab_spaces]);
             try buffer.appendSlice(gpa, self.source[line.start..line.end]);
             if (line.newline) try buffer.append(gpa, '\n');
+            try offsets.append(gpa, @intCast(buffer.items.len));
         }
         return .{
             .bytes = buffer.items,
             .lines = lines,
             .start = 0,
             .end = @intCast(buffer.items.len),
+            .offsets = offsets.items,
         };
     }
 };
@@ -239,6 +277,7 @@ const Cursor = struct {
     first_nonspace_column: u32,
     indent: u32,
     blank: bool,
+    last_nonspace: u32,
     partially_consumed_tab: bool,
 
     fn init(source: []const u8, line: SourceLine) Cursor {
@@ -251,8 +290,13 @@ const Cursor = struct {
             .first_nonspace_column = 0,
             .indent = 0,
             .blank = false,
+            .last_nonspace = line.end,
             .partially_consumed_tab = false,
         };
+        var last = line.end;
+        while (last > line.start and
+            (source[last - 1] == ' ' or source[last - 1] == '\t')) last -= 1;
+        cursor.last_nonspace = last;
         cursor.findFirstNonspace();
         return cursor;
     }
@@ -441,7 +485,12 @@ const Parser = struct {
         return .no;
     }
 
-    fn continueCode(self: *Parser, index: Index, code: Code, cursor: *Cursor) Allocator.Error!Continuation {
+    fn continueCode(
+        self: *Parser,
+        index: Index,
+        code: Code,
+        cursor: *Cursor,
+    ) Allocator.Error!Continuation {
         switch (code.kind) {
             .indented => {
                 if (cursor.indent >= 4) {
@@ -480,7 +529,12 @@ const Parser = struct {
         }
     }
 
-    fn openNewBlocks(self: *Parser, container: *Index, cursor: *Cursor, all_matched: bool) Allocator.Error!void {
+    fn openNewBlocks(
+        self: *Parser,
+        container: *Index,
+        cursor: *Cursor,
+        all_matched: bool,
+    ) Allocator.Error!void {
         var maybe_lazy = self.node(self.current()).data == .paragraph;
         while (self.node(container.*).data != .code_block and
             self.node(container.*).data != .html_block)
@@ -578,7 +632,7 @@ const Parser = struct {
     fn startHtml(self: *Parser, container: *Index, cursor: *Cursor) Allocator.Error!bool {
         const line = cursor.source[cursor.first_nonspace..cursor.line.end];
         const kind = html_scan.blockStart(line) orelse return false;
-        if (kind == .complete_tag and self.node(container.*).data == .paragraph) return false;
+        if (kind == .complete_tag and self.node(self.current()).data == .paragraph) return false;
         container.* = try self.addChild(container.*, .{ .html_block = .{
             .kind = kind,
             .content = .{ .first = @intCast(self.lines.items.len), .count = 0 },
@@ -586,7 +640,12 @@ const Parser = struct {
         return true;
     }
 
-    fn startSetext(self: *Parser, container: *Index, cursor: *Cursor, all_matched: bool) Allocator.Error!bool {
+    fn startSetext(
+        self: *Parser,
+        container: *Index,
+        cursor: *Cursor,
+        all_matched: bool,
+    ) Allocator.Error!bool {
         if (!all_matched) return false;
         const level = setextLevel(
             cursor.source[cursor.first_nonspace..cursor.line.end],
@@ -614,7 +673,13 @@ const Parser = struct {
     ) Allocator.Error!bool {
         cursor.findFirstNonspace();
         const indented = cursor.indent >= 4;
-        if (!indented and !(self.node(container.*).data == .paragraph and !all_matched) and
+        const last_nonspace = cursor.last_nonspace;
+        const thematic_possible = last_nonspace > cursor.first_nonspace and
+            (cursor.source[last_nonspace - 1] == '-' or
+                cursor.source[last_nonspace - 1] == '_' or
+                cursor.source[last_nonspace - 1] == '*');
+        if (!indented and thematic_possible and
+            !(self.node(container.*).data == .paragraph and !all_matched) and
             thematicBreak(cursor.source[cursor.first_nonspace..cursor.line.end]))
         {
             container.* = try self.addChild(container.*, .thematic_break, cursor.first_nonspace);
@@ -656,15 +721,17 @@ const Parser = struct {
         };
         const header_content = try self.contentForBlock(header);
         const delimiter_line = cursor.source[cursor.first_nonspace..cursor.line.end];
-        const alignments = try delimiterAlignments(self.arena, delimiter_line) orelse return false;
-        var table_created = false;
-        defer if (!table_created) self.arena.free(alignments);
+        const candidate_alignments = try delimiterAlignments(
+            self.gpa,
+            delimiter_line,
+        ) orelse return false;
+        defer self.gpa.free(candidate_alignments);
         const header_cells = try splitRow(
-            self.arena,
+            self.gpa,
             header_content.bytes[0 .. header_content.bytes.len - header_content.lines[0].ending],
         ) orelse return false;
-        defer self.arena.free(header_cells);
-        if (header_cells.len != alignments.len) return false;
+        defer self.gpa.free(header_cells);
+        if (header_cells.len != candidate_alignments.len) return false;
         const table_span = header_content.span(
             0,
             @intCast(header_content.bytes.len - header_content.lines[0].ending),
@@ -685,10 +752,10 @@ const Parser = struct {
         self.node(paragraph_index).data.paragraph.count -= 1;
         try self.closeToParent(paragraph_index);
         container.* = self.current();
+        const alignments = try self.arena.dupe(Event.Alignment, candidate_alignments);
         const table = try self.addChild(container.*, .{ .table = .{
             .alignments = alignments,
         } }, table_span.start);
-        table_created = true;
         const head = try self.addChild(table, .table_head, table_span.start);
         const row = try self.addChild(head, .table_row, table_span.start);
         for (cell_lines.items, 0..) |line, column| {
@@ -712,12 +779,13 @@ const Parser = struct {
         else
             container.*;
         const line = cursor.source[cursor.first_nonspace..cursor.line.end];
-        const ranges = try splitRow(self.arena, line) orelse return false;
-        defer self.arena.free(ranges);
+        const ranges = try splitRow(self.gpa, line) orelse return false;
+        defer self.gpa.free(ranges);
         const columns = self.node(table).data.table.alignments.len;
         const actual = @min(ranges.len, columns);
         const old_data = self.node(table).data.table;
-        const completed = old_data.rows * @as(u32, @intCast(columns)) - old_data.nonempty_cells;
+        const completed = @as(u64, old_data.rows) * @as(u64, @intCast(columns)) -
+            old_data.nonempty_cells;
         if (completed > max_autocompleted_cells) return false;
         const body = if (self.node(container.*).data == .table_body)
             container.*
@@ -768,7 +836,12 @@ const Parser = struct {
         } }, cursor.offset);
     }
 
-    fn startListItem(self: *Parser, container: *Index, cursor: *Cursor, marker: ListMarker) Allocator.Error!void {
+    fn startListItem(
+        self: *Parser,
+        container: *Index,
+        cursor: *Cursor,
+        marker: ListMarker,
+    ) Allocator.Error!void {
         const start = cursor.first_nonspace;
         cursor.advance(marker.end - cursor.offset, .bytes);
         const save_offset = cursor.offset;
@@ -851,7 +924,7 @@ const Parser = struct {
                         .first = @intCast(self.lines.items.len),
                         .count = 1,
                     };
-                    try self.lines.append(self.arena, .{
+                    try self.lines.append(self.gpa, .{
                         .start = cursor.first_nonspace,
                         .end = cursor.first_nonspace + @as(u32, @intCast(content.len)),
                         .ending = cursor.line.endingLength(),
@@ -888,7 +961,7 @@ const Parser = struct {
 
     fn appendLine(self: *Parser, index: Index, cursor: *Cursor) Allocator.Error!void {
         const rest = cursor.takeRemaining();
-        try self.lines.append(self.arena, .{
+        try self.lines.append(self.gpa, .{
             .start = rest.source_start,
             .end = cursor.line.end,
             .ending = cursor.line.endingLength(),
@@ -929,8 +1002,12 @@ const Parser = struct {
     fn contentForBlock(self: *Parser, value: BlockContent) Allocator.Error!Content {
         var buffer: ArrayList(u8) = .empty;
         defer buffer.deinit(self.gpa);
+        var offsets: ArrayList(u32) = .empty;
+        defer offsets.deinit(self.gpa);
         const lines = self.lines.items[value.first .. value.first + value.count];
-        if (lines.len == 1 and lines[0].tab_spaces == 0 and directSourceLine(self.source, lines[0])) {
+        if (lines.len == 1 and lines[0].tab_spaces == 0 and
+            directSourceLine(self.source, lines[0]))
+        {
             return .{
                 .bytes = sourceLineBytes(self.source, lines[0]),
                 .lines = lines,
@@ -938,16 +1015,19 @@ const Parser = struct {
                 .end = lines[0].end - lines[0].start + lines[0].ending,
             };
         }
+        try offsets.append(self.gpa, 0);
         for (lines) |line| {
             try buffer.appendSlice(self.gpa, "   "[0..line.tab_spaces]);
             try buffer.appendSlice(self.gpa, self.source[line.start..line.end]);
             if (line.newline) try buffer.append(self.gpa, '\n');
+            try offsets.append(self.gpa, @intCast(buffer.items.len));
         }
         return .{
             .bytes = try self.arena.dupe(u8, buffer.items),
             .lines = lines,
             .start = 0,
             .end = @intCast(buffer.items.len),
+            .offsets = try self.arena.dupe(u32, offsets.items),
         };
     }
 
@@ -958,7 +1038,7 @@ const Parser = struct {
         }
         const container = self.current();
         const index: Index = @fromBackingInt(@intCast(self.nodes.items.len));
-        try self.nodes.append(self.arena, .{
+        try self.nodes.append(self.gpa, .{
             .span = .init(start, self.line_end),
             .parent = container,
             .first_child = .none,
@@ -1040,7 +1120,8 @@ const Parser = struct {
         var remaining = position;
         while (first < value.first + value.count) {
             const line = self.lines.items[first];
-            const length = line.tab_spaces + line.end - line.start + @as(u32, if (line.newline) 1 else 0);
+            const length = line.tab_spaces + line.end - line.start +
+                @as(u32, if (line.newline) 1 else 0);
             if (remaining < length) break;
             remaining -= length;
             first += 1;
@@ -1073,6 +1154,10 @@ const Parser = struct {
             }
             if (spacing == .loose) break;
         }
+        if (self.node(index).last_child != .none) {
+            self.node(index).last_line_blank = self.endsWithBlankLine(self.node(index).last_child);
+        }
+        self.node(index).last_line_checked = true;
         self.node(index).data.list.spacing = spacing;
     }
 
@@ -1083,6 +1168,12 @@ const Parser = struct {
             self.node(index).last_child != .none)
         {
             index = self.node(index).last_child;
+            if (self.node(index).last_line_checked) {
+                const blank = self.node(index).last_line_blank;
+                self.node(start).last_line_blank = blank;
+                self.node(start).last_line_checked = true;
+                return blank;
+            }
         }
         const blank = self.node(index).last_line_blank;
         self.node(start).last_line_blank = blank;
@@ -1109,7 +1200,10 @@ const Parser = struct {
     }
 
     fn deinit(self: *Parser) void {
+        self.nodes.deinit(self.gpa);
+        self.lines.deinit(self.gpa);
         self.stack.deinit(self.gpa);
+        self.* = undefined;
     }
 };
 
@@ -1127,7 +1221,7 @@ pub fn parse(
         .extensions = extensions,
     };
     errdefer parser.deinit();
-    try parser.nodes.append(arena, .{
+    try parser.nodes.append(gpa, .{
         .span = .init(0, 0),
         .parent = .none,
         .first_child = .none,
@@ -1142,14 +1236,19 @@ pub fn parse(
     while (parser.nextLine()) |line| try parser.processLine(line);
     while (parser.current() != .root) try parser.closeToParent(parser.current());
     parser.node(.root).open = false;
-    parser.nodes.shrinkAndFree(arena, parser.nodes.items.len);
-    parser.lines.shrinkAndFree(arena, parser.lines.items.len);
+    parser.nodes.shrinkAndFree(gpa, parser.nodes.items.len);
+    parser.lines.shrinkAndFree(gpa, parser.lines.items.len);
+    const nodes = parser.nodes.items;
+    const lines = parser.lines.items;
+    parser.nodes = .empty;
+    parser.lines = .empty;
+    const references = parser.references;
     parser.deinit();
     return .{
         .source = source,
-        .nodes = parser.nodes.items,
-        .lines = parser.lines.items,
-        .references = parser.references,
+        .nodes = nodes,
+        .lines = lines,
+        .references = references,
     };
 }
 
@@ -1308,7 +1407,6 @@ fn taskMarker(cursor: *Cursor) ?Event.Task {
     if (line.len < 4 or line[0] != '[' or line[2] != ']') return null;
     if (line[1] != ' ' and line[1] != '\t' and line[1] != 'x' and line[1] != 'X') return null;
     if (line[3] != ' ' and line[3] != '\t') return null;
-    if (onlySpacesTabs(line[3..])) return null;
     return .{
         .state = if (line[1] == 'x' or line[1] == 'X') .done else .open,
         .marker = .init(start, start + 3),
@@ -1405,14 +1503,22 @@ test "block structure follows the appendix" {
     const source =
         "> Lorem ipsum dolor\nsit amet.\n" ++
         "> - Qui *quodsi iracundia*\n> - aliquando id\n";
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const quote = tree.node(.root).first_child;
     try testing.expect(quote != .none);
     try testing.expect(tree.node(quote).data == .block_quote);
     const paragraph = tree.node(quote).first_child;
     var buffer: ArrayList(u8) = .empty;
     defer buffer.deinit(testing.allocator);
-    const content = try tree.content(tree.node(paragraph).data.paragraph, testing.allocator, &buffer);
+    var offsets: ArrayList(u32) = .empty;
+    defer offsets.deinit(testing.allocator);
+    const content = try tree.content(
+        tree.node(paragraph).data.paragraph,
+        testing.allocator,
+        &buffer,
+        &offsets,
+    );
     try testing.expectEqualStrings("Lorem ipsum dolor\nsit amet.\n", content.slice());
     const list = tree.node(paragraph).next_sibling;
     try testing.expect(tree.node(list).data == .list);
@@ -1423,7 +1529,8 @@ test "forward references are global and first wins" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const source = "[foo]\n\n> [foo]: first\n[foo]: second\n";
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const reference = tree.references.get("foo").?;
     try testing.expectEqualStrings("first", reference.destination);
 }
@@ -1432,22 +1539,37 @@ test "fences and indented code preserve normalized lines" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const source = "```zig\r\nfoo\r\n```\n\tbar\n";
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const fenced = tree.node(.root).first_child;
-    try testing.expectEqualStrings("zig", tree.source[tree.node(fenced).data.code_block.info.start..tree.node(fenced).data.code_block.info.end]);
+    const info = tree.node(fenced).data.code_block.info;
+    try testing.expectEqualStrings("zig", tree.source[info.start..info.end]);
     var buffer: ArrayList(u8) = .empty;
     defer buffer.deinit(testing.allocator);
-    const content = try tree.content(tree.node(fenced).data.code_block.content, testing.allocator, &buffer);
+    var offsets: ArrayList(u32) = .empty;
+    defer offsets.deinit(testing.allocator);
+    const content = try tree.content(
+        tree.node(fenced).data.code_block.content,
+        testing.allocator,
+        &buffer,
+        &offsets,
+    );
     try testing.expectEqualStrings("foo\n", content.slice());
     const indented = tree.node(fenced).next_sibling;
-    const indented_content = try tree.content(tree.node(indented).data.code_block.content, testing.allocator, &buffer);
+    const indented_content = try tree.content(
+        tree.node(indented).data.code_block.content,
+        testing.allocator,
+        &buffer,
+        &offsets,
+    );
     try testing.expectEqualStrings("bar\n", indented_content.slice());
 }
 
 test "blank continuation uses the item being matched" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const tree = try parse(arena.allocator(), testing.allocator, "- a\n\n  b\n", .full);
+    var tree = try parse(arena.allocator(), testing.allocator, "- a\n\n  b\n", .full);
+    defer tree.deinit(testing.allocator);
     const list = tree.node(.root).first_child;
     const item = tree.node(list).first_child;
     try testing.expectEqual(Event.Spacing.loose, tree.node(list).data.list.spacing);
@@ -1461,7 +1583,8 @@ test "empty items long thematic breaks and empty ATX content" {
     defer arena.deinit();
     const stars: [256]u8 = @splat('*');
     const source = try arena.allocator().print("- foo\n-\n- bar\n{s}\n### ###\n", .{stars});
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const list = tree.node(.root).first_child;
     const first = tree.node(list).first_child;
     const empty = tree.node(first).next_sibling;
@@ -1486,7 +1609,8 @@ test "tables split cells and fill missing columns" {
         ":-: | -----------:\n" ++
         "bar\n" ++
         "one | two | ignored\n";
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const table = tree.node(.root).first_child;
     try testing.expect(tree.node(table).data == .table);
     try testing.expectEqual(Event.Alignment.center, tree.node(table).data.table.alignments[0]);
@@ -1494,14 +1618,17 @@ test "tables split cells and fill missing columns" {
     const head = tree.node(table).first_child;
     const header_row = tree.node(head).first_child;
     const first_header = tree.node(header_row).first_child;
-    try testing.expectEqualStrings("abc", tree.source[tree.node(first_header).data.table_cell.content.start..tree.node(first_header).data.table_cell.content.end]);
+    const header_content = tree.node(first_header).data.table_cell.content;
+    try testing.expectEqualStrings("abc", tree.source[header_content.start..header_content.end]);
     const body = tree.node(head).next_sibling;
     try testing.expect(body != .none);
     const first_row = tree.node(body).first_child;
     const first_cell = tree.node(first_row).first_child;
     const missing = tree.node(first_cell).next_sibling;
-    try testing.expectEqualStrings("bar", tree.source[tree.node(first_cell).data.table_cell.content.start..tree.node(first_cell).data.table_cell.content.end]);
-    try testing.expectEqualStrings("", tree.source[tree.node(missing).data.table_cell.content.start..tree.node(missing).data.table_cell.content.end]);
+    const first_content = tree.node(first_cell).data.table_cell.content;
+    const missing_content = tree.node(missing).data.table_cell.content;
+    try testing.expectEqualStrings("bar", tree.source[first_content.start..first_content.end]);
+    try testing.expectEqualStrings("", tree.source[missing_content.start..missing_content.end]);
     const second_row = tree.node(first_row).next_sibling;
     try testing.expect(second_row != .none);
     try testing.expectEqual(@as(u32, 2), tree.node(table).data.table.rows);
@@ -1511,7 +1638,8 @@ test "a table uses only the paragraph's last line as its header" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const source = "before\na | b\n--- | ---\nc | d\n";
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const paragraph = tree.node(.root).first_child;
     try testing.expect(paragraph != .none);
     try testing.expect(tree.node(paragraph).data == .paragraph);
@@ -1524,10 +1652,12 @@ test "escaped pipes stay in table cells" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const source = "| f\\|oo |\n| --- |\nb `\\|` az\n";
-    const tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    var tree = try parse(arena.allocator(), testing.allocator, source, .full);
+    defer tree.deinit(testing.allocator);
     const table = tree.node(.root).first_child;
     const head = tree.node(table).first_child;
     const row = tree.node(head).first_child;
     const cell = tree.node(row).first_child;
-    try testing.expectEqualStrings("f\\|oo", tree.source[tree.node(cell).data.table_cell.content.start..tree.node(cell).data.table_cell.content.end]);
+    const cell_content = tree.node(cell).data.table_cell.content;
+    try testing.expectEqualStrings("f\\|oo", tree.source[cell_content.start..cell_content.end]);
 }

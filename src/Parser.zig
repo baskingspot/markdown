@@ -30,6 +30,7 @@ tree: block.Tree,
 extensions: EnumSet(Extension),
 pending: ArrayList(Step),
 line_buffer: ArrayList(u8),
+offset_buffer: ArrayList(u32),
 reference_expansion: u64,
 reference_expansion_limit: u64,
 
@@ -38,6 +39,7 @@ const Step = union(enum) {
     exit: Exit,
     event: Event,
     content: Content,
+    code: CodeCursor,
 
     const Exit = struct {
         index: block.Index,
@@ -52,6 +54,15 @@ const Step = union(enum) {
             text: []const u8,
             html: []const u8,
         };
+    };
+
+    const CodeCursor = struct {
+        first: u32,
+        end: u32,
+        html: bool,
+        piece: Piece = .tab,
+
+        const Piece = enum { tab, text, newline };
     };
 };
 
@@ -72,13 +83,16 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
         .extensions = parser_options.extensions,
         .pending = pending,
         .line_buffer = .empty,
+        .offset_buffer = .empty,
         .reference_expansion = 0,
         .reference_expansion_limit = @max(100000, source.len),
     };
 }
 
 pub fn deinit(self: *Parser) void {
+    self.tree.deinit(self.gpa);
     self.line_buffer.deinit(self.gpa);
+    self.offset_buffer.deinit(self.gpa);
     self.scratch.deinit();
     self.arena.deinit();
     self.* = undefined;
@@ -97,6 +111,9 @@ pub fn next(self: *Parser) Allocator.Error!?Event {
                     .text => |text| .{ .text = text },
                     .html => |html| .{ .html = html },
                 },
+            },
+            .code => |cursor| {
+                if (try self.nextCode(cursor)) |event| return event;
             },
             .exit => |exit| return .{
                 .span = self.tree.node(exit.index).span,
@@ -146,7 +163,7 @@ fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
 }
 
 fn queueText(self: *Parser, value: block.BlockContent) Allocator.Error!void {
-    const joined = try self.tree.content(value, self.gpa, &self.line_buffer);
+    const joined = try self.tree.content(value, self.gpa, &self.line_buffer, &self.offset_buffer);
     return self.queueContent(joined, false);
 }
 
@@ -169,34 +186,62 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
 }
 
 fn queueCode(self: *Parser, content: block.BlockContent, html: bool) Allocator.Error!void {
-    const lines = self.tree.lines[content.first .. content.first + content.count];
-    var index = lines.len;
-    while (index != 0) {
-        index -= 1;
-        const line = lines[index];
-        if (line.newline) {
-            try self.pending.append(self.arena.allocator(), .{ .content = .{
-                .span = .init(line.end, line.end),
-                .data = if (html) .{ .html = "\n" } else .{ .text = "\n" },
-            } });
-        }
-        if (line.end != line.start) {
-            const bytes = try link_scan.replaceNul(
-                self.arena.allocator(),
-                self.tree.source[line.start..line.end],
-            );
-            try self.pending.append(self.arena.allocator(), .{ .content = .{
-                .span = .init(line.start, line.end),
-                .data = if (html) .{ .html = bytes } else .{ .text = bytes },
-            } });
-        }
-        if (line.tab_spaces != 0) {
-            try self.pending.append(self.arena.allocator(), .{ .content = .{
-                .span = .init(line.start - 1, line.start),
-                .data = if (html) .{ .html = "   "[0..line.tab_spaces] } else .{ .text = "   "[0..line.tab_spaces] },
-            } });
+    if (content.count == 0) return;
+    try self.pending.append(self.arena.allocator(), .{ .code = .{
+        .first = content.first,
+        .end = content.first + content.count,
+        .html = html,
+    } });
+}
+
+fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
+    var cursor = initial;
+    while (cursor.first < cursor.end) {
+        const line = self.tree.lines[cursor.first];
+        switch (cursor.piece) {
+            .tab => {
+                cursor.piece = .text;
+                if (line.tab_spaces == 0) continue;
+                try self.queueCodeContinuation(cursor);
+                return .{
+                    .span = .init(line.start - 1, line.start),
+                    .data = if (cursor.html)
+                        .{ .html = "   "[0..line.tab_spaces] }
+                    else
+                        .{ .text = "   "[0..line.tab_spaces] },
+                };
+            },
+            .text => {
+                cursor.piece = .newline;
+                if (line.end == line.start) continue;
+                const bytes = try link_scan.replaceNul(
+                    self.arena.allocator(),
+                    self.tree.source[line.start..line.end],
+                );
+                try self.queueCodeContinuation(cursor);
+                return .{
+                    .span = .init(line.start, line.end),
+                    .data = if (cursor.html) .{ .html = bytes } else .{ .text = bytes },
+                };
+            },
+            .newline => {
+                cursor.first += 1;
+                cursor.piece = .tab;
+                if (!line.newline) continue;
+                try self.queueCodeContinuation(cursor);
+                return .{
+                    .span = .init(line.end, line.end),
+                    .data = if (cursor.html) .{ .html = "\n" } else .{ .text = "\n" },
+                };
+            },
         }
     }
+    return null;
+}
+
+fn queueCodeContinuation(self: *Parser, cursor: Step.CodeCursor) Allocator.Error!void {
+    if (cursor.first == cursor.end) return;
+    try self.pending.append(self.arena.allocator(), .{ .code = cursor });
 }
 
 fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
