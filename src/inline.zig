@@ -142,7 +142,6 @@ const Parser = struct {
     extensions: EnumSet(options.Extension),
     expanded: *u64,
     expansion_limit: u64,
-    table_cell: bool,
     nodes: *ArrayList(Node),
     strings: *ArrayList([]const u8),
     links: *ArrayList(Event.Link),
@@ -495,13 +494,8 @@ const Parser = struct {
 
     fn normalizeCode(self: *Parser, start: u32, end: u32) Allocator.Error![]const u8 {
         var out: ArrayList(u8) = .empty;
-        var previous_backslash = false;
         for (self.content.bytes[start..end]) |c| {
-            if (self.table_cell and c == '|' and previous_backslash and out.items.len != 0) {
-                _ = out.pop();
-            }
             try out.append(self.arena, if (c == '\n' or c == '\r') ' ' else c);
-            previous_backslash = c == '\\';
         }
         var all_space = true;
         for (out.items) |c| if (c != ' ') {
@@ -996,7 +990,6 @@ const Parser = struct {
             ascii.isAlphabetic(input[scheme_start - 1])) scheme_start -= 1;
         const scheme = input[scheme_start..start];
         if (scheme_start > self.content.start and input[scheme_start - 1] == '<') return null;
-        if (!self.urlBoundary(scheme_start)) return null;
         if (!ascii.eqlIgnoreCase(scheme, "http") and
             !ascii.eqlIgnoreCase(scheme, "https") and
             !ascii.eqlIgnoreCase(scheme, "ftp")) return null;
@@ -1046,11 +1039,6 @@ const Parser = struct {
         const previous = self.content.bytes[start - 1];
         return isAsciiWhitespace(previous) or previous == '*' or previous == '_' or
             previous == '~' or previous == '(';
-    }
-
-    fn urlBoundary(self: *Parser, start: u32) bool {
-        return start == self.content.start or
-            !ascii.isAlphanumeric(self.content.bytes[start - 1]);
     }
 
     fn prefixed(
@@ -1503,7 +1491,6 @@ pub fn parse(
     extensions: EnumSet(options.Extension),
     expanded: *u64,
     expansion_limit: u64,
-    table_cell: bool,
 ) Allocator.Error![]Event {
     const bytes = mem.trimEnd(u8, content.slice(), " \t\n");
     lists.clear();
@@ -1524,7 +1511,6 @@ pub fn parse(
         .extensions = extensions,
         .expanded = expanded,
         .expansion_limit = expansion_limit,
-        .table_cell = table_cell,
     };
     return parser.parse();
 }
@@ -1751,7 +1737,6 @@ test "emphasis links code and references produce nested events" {
         .full,
         &expanded,
         100000,
-        false,
     );
     defer testing.allocator.free(events);
     try testing.expect(events[0].data.enter == .emphasis);
@@ -1793,7 +1778,6 @@ test "GFM autolinks and strikethrough" {
         .full,
         &expanded,
         100000,
-        false,
     );
     defer testing.allocator.free(events);
     var link_count: u32 = 0;

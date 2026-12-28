@@ -47,6 +47,7 @@ pub const Content = struct {
     start: u32,
     end: u32,
     offsets: ?[]const u32 = null,
+    source_map: ?[]const u32 = null,
 
     pub fn slice(self: *const Content) []const u8 {
         return self.bytes[self.start..self.end];
@@ -65,6 +66,7 @@ pub const Content = struct {
     }
 
     fn sourceAt(self: *const Content, offset: u32, end: bool) u32 {
+        if (self.source_map) |map| return map[offset];
         if (self.offsets) |offsets| {
             if (self.lines.len == 0) return 0;
             var low: usize = 0;

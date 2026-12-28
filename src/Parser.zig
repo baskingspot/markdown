@@ -177,7 +177,7 @@ fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
     switch (self.tree.node(index).data) {
         .paragraph => |content| try self.queueText(content),
         .heading => |heading| try self.queueText(heading.content),
-        .table_cell => |cell| try self.queueContent(self.tree.contentForLine(&cell.content), true),
+        .table_cell => |cell| try self.queueTableCell(cell),
         .code_block => |code| try self.queueCode(
             code.content,
             false,
@@ -192,12 +192,54 @@ fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
     }
 }
 
-fn queueText(self: *Parser, value: block.BlockContent) Allocator.Error!void {
-    const joined = try self.tree.content(value, self.gpa, &self.line_buffer, &self.offset_buffer);
-    return self.queueContent(joined, false);
+fn queueTableCell(self: *Parser, cell: block.Cell) Allocator.Error!void {
+    const content = self.tree.contentForLine(&cell.content);
+    const prepared = try self.prepareTableCell(content);
+    return self.queueContent(prepared);
 }
 
-fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocator.Error!void {
+fn prepareTableCell(self: *Parser, content: block.Content) Allocator.Error!block.Content {
+    const raw = content.slice();
+    var escaped = false;
+    for (raw, 0..) |c, index| {
+        if (c == '\\' and index + 1 < raw.len and raw[index + 1] == '|') {
+            escaped = true;
+            break;
+        }
+    }
+    if (!escaped) return content;
+
+    var bytes: ArrayList(u8) = .empty;
+    var map: ArrayList(u32) = .empty;
+    const arena = self.arena.allocator();
+    const base = content.lines[0].start;
+    var offset = content.start;
+    while (offset < content.end) {
+        const c = content.bytes[offset];
+        if (c == '\\' and offset + 1 < content.end and content.bytes[offset + 1] == '|') {
+            offset += 1;
+            continue;
+        }
+        try bytes.append(arena, c);
+        try map.append(arena, base + offset);
+        offset += 1;
+    }
+    try map.append(arena, base + content.end);
+    return .{
+        .bytes = bytes.items,
+        .lines = content.lines,
+        .start = 0,
+        .end = @intCast(bytes.items.len),
+        .source_map = map.items,
+    };
+}
+
+fn queueText(self: *Parser, value: block.BlockContent) Allocator.Error!void {
+    const joined = try self.tree.content(value, self.gpa, &self.line_buffer, &self.offset_buffer);
+    return self.queueContent(joined);
+}
+
+fn queueContent(self: *Parser, content: block.Content) Allocator.Error!void {
     const events = try inline_parser.parse(
         &self.scratch,
         self.arena.allocator(),
@@ -208,7 +250,6 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
         self.extensions,
         &self.reference_expansion,
         self.reference_expansion_limit,
-        table_cell,
     );
     for (events) |*event| switch (event.data) {
         .text => |*bytes| bytes.* = try self.keep(bytes.*, event.span),

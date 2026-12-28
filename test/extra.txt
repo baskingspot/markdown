@@ -520,3 +520,102 @@ http://\_
 <p>http://_</p>
 ````````````````````````````````
 
+```````````````````````````````` example
+a|b
+-|-
+\\|
+.
+<table>
+<thead>
+<tr>
+<th>a</th>
+<th>b</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>|</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+````````````````````````````````
+
+```````````````````````````````` example
+a|b
+-|-
+x\|y
+.
+<table>
+<thead>
+<tr>
+<th>a</th>
+<th>b</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>x|y</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+````````````````````````````````
+
+```````````````````````````````` example
+a|b
+-|-
+`x\\|y`
+.
+<table>
+<thead>
+<tr>
+<th>a</th>
+<th>b</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x\|y</code></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+````````````````````````````````
+
+```````````````````````````````` example
+,||\\|
+-:|-|-
+.
+<table>
+<thead>
+<tr>
+<th align="right">,</th>
+<th></th>
+<th>|</th>
+</tr>
+</thead>
+</table>
+````````````````````````````````
+
+```````````````````````````````` example
+;||http://b\|
+-|-|-
+.
+<table>
+<thead>
+<tr>
+<th>;</th>
+<th></th>
+<th><a href="http://b%7C">http://b|</a></th>
+</tr>
+</thead>
+</table>
+````````````````````````````````
+
+```````````````````````````````` example
+2http://a.b
+.
+<p>2<a href="http://a.b">http://a.b</a></p>
+````````````````````````````````
+
