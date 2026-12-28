@@ -5,6 +5,8 @@ All notable changes to markdown are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-28
+
 ### Added
 
 - `Parser` reads CommonMark 0.31.2 and the GFM tables, strikethrough, autolinks, and task list items into events with byte offsets. Turn the extensions off with `.{ .extensions = .empty }`.
