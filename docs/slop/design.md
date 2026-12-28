@@ -1,0 +1,174 @@
+# Design
+
+Agent-facing notes: what the parser is, why it has this shape, and what was
+checked. Dates are when a fact was tested.
+
+## The specs
+
+| Spec                     | Version               | Authority                                              |
+| ------------------------ | --------------------- | ------------------------------------------------------ |
+| CommonMark               | 0.31.2 (2024-01-28)   | `spec.txt` at tag 0.31.2 of commonmark/commonmark-spec |
+| GitHub Flavored Markdown | 0.29-gfm (2019-04-06) | the page at github.github.com/gfm                      |
+
+Both were the newest on 2026-12-27.
+
+GFM is written against CommonMark 0.29. Where the two disagree, 0.31.2 wins.
+The published page and `test/spec.txt` in github/cmark-gfm are different
+documents (compared 2026-12-27). The page has single-tilde strikethrough, a
+`~~~` run that does not strike, and `mailto:` and `xmpp:` autolinks. The file in
+the repo has none of these. The page wins.
+
+GFM names five extensions. Four change the parse: tables, strikethrough,
+autolinks, and task list items. The fifth, disallowed raw HTML, changes only the
+HTML output, so it is `HtmlWriter.RawHtml.filter` and the parser does not know
+about it.
+
+## Layers
+
+```
+HtmlWriter   Document        consumers of events
+     \        /   \
+      Event  <---  Parser    the primitive
+                   /    \
+             block.zig  inline.zig
+                   \    /
+             link_scan, html_scan, entities, unicode
+```
+
+An import goes down the diagram, never up. `HtmlWriter.zig` imports `Event.zig`
+and not the parser, so it writes events from any source. `block.zig` and
+`inline.zig` do not import each other.
+
+A convenience has no private path. `renderHtml` is a parser loop into
+`HtmlWriter.write`. `Document.events` returns the events that the parser gave,
+and a test compares the two streams.
+
+## Why the parser takes the whole source
+
+A pull parser over a stream is not possible for this grammar. Three facts are
+known only later than the event that needs them:
+
+- A link reference definition can follow its use, at any distance. `[a]` is text
+  or a link, and the last line of the source decides.
+- A list is tight or loose, and its last item decides. HTML needs the answer at
+  the first paragraph.
+- A paragraph becomes a setext heading or a table header at the next line.
+
+So `Parser.init` runs the block pass over all of the source. `next` walks the
+block tree and parses the inlines of one leaf at a time. The block pass is the
+only work that is done before the first event. A caller that stops early does
+not pay for the inlines it did not read.
+
+A streaming `feed` interface, as in baskingspot/html, would buffer all input
+until `finish`. It would promise something the grammar cannot give.
+
+## Events
+
+`src/Event.zig` is the contract. The decisions in it:
+
+**Spans on everything.** `span` is the source range of the whole element, on
+both `enter` and `exit`. The block pass and the leaf pass know the end before
+the first event goes out, so the parser can give it at `enter`. An editor, a
+linter, or a formatter works from spans.
+
+**Slices live as long as the parser.** A slice points into the source, into
+static data, or into the parser's arena. It never points into scratch that the
+next call reuses. One rule with no per-field exceptions is worth the memory: the
+arena holds only strings that differ from the source, which are decoded
+destinations, titles, info strings, and numeric character references.
+
+**`exit` repeats the element.** A consumer that writes closing markup then needs
+no stack. `HtmlWriter` holds one counter, for nested images.
+
+**`Spacing` is on the paragraph and on the list.** The spec drops `<p>` directly
+inside an item of a tight list. A consumer would need the grandparent to know
+that. pulldown-cmark leaves the paragraph out of the stream instead, and a
+consumer then cannot tell where the paragraph was.
+
+**Text runs are not canonical.** One run of text can arrive as several events.
+To coalesce would mean a copy. Compare coalesced streams in tests.
+
+**A line ending in code and in raw HTML is `\n`**, whatever the source used.
+
+**Raw HTML has its own event.** The content of `html_block` and `html_inline` is
+`.html`, not `.text`, so a consumer that ignores raw HTML ignores one tag, and
+one that escapes text does not have to know where it is.
+
+**Table rows are complete.** Every row has one cell per column. The parser adds
+missing cells and drops the excess, as the GFM spec says, so a consumer does not
+count.
+
+**The task marker is on the item, with its span.** An editor toggles a task by
+writing one byte at `marker.start + 1`.
+
+Not in the events, because the span and the source give it: the bullet
+character, the fence length, ATX or setext, and inline or reference link.
+
+## Errors
+
+Every byte sequence is a valid document, so there is no syntax error and no
+diagnostics type. `init` fails with `OutOfMemory` or `SourceTooLong`, because
+offsets are `u32`. `next` fails with `OutOfMemory`.
+
+Input is UTF-8 by convention. An invalid sequence passes through as ordinary
+characters. A leading byte order mark is skipped, as cmark does. U+0000 becomes
+U+FFFD, as the spec requires.
+
+## Bounds
+
+The parser is iterative. Input chooses the nesting depth, so recursion would let
+input choose the stack.
+
+Two outputs are quadratic in the input if nothing stops them. The spec does not
+mention either one, and cmark-gfm caps both. This parser uses the same caps:
+
+- Reference expansion. One long destination and many uses of it. The total size
+  of the destinations and titles that references expand to is limited to the
+  larger of 100,000 bytes and the source length (cmark-gfm `src/blocks.c:655`).
+  After that, a reference counts as undefined.
+- Completed table cells. A wide header and many short rows. The limit is
+  0x80000 cells for a table (cmark-gfm `extensions/table.c:15`).
+
+## HTML output
+
+`HtmlWriter` prints what the specs print. The specs' output is unsafe for a
+source from a stranger, so `HtmlWriter.Options` has no default and two named
+values. `.trusted` is the specs' output. `.untrusted` omits raw HTML and writes
+an empty destination for a URL whose scheme is not one that GFM's autolinks
+make. cmark uses a list of bad schemes. A list of good ones fails closed.
+
+The control characters that a browser strips from a URL cannot hide a scheme,
+because `writeUrl` percent-encodes them.
+
+Text inside an image becomes the `alt` attribute. Raw HTML there is escaped into
+it, as in cmark.
+
+## Document
+
+Nodes are one array in document order. A node has its parent and the end of its
+subtree. The first child is the next index and the next sibling is the end, so
+there are no sibling pointers. The tree does not support insertion. To change a
+document, rewrite the event stream.
+
+The document keeps the parser, because the parser's arena owns the decoded
+strings. That also keeps the block tree in memory. Measure it before a release.
+
+## Verification
+
+- CommonMark 0.31.2 examples with no extensions, and the published GFM examples
+  with the extensions of their section.
+- cmark-gfm's `test/extensions.txt` for table, strikethrough, autolink, and task
+  edge cases.
+- A differential run against cmark 0.31.2 and cmark-gfm. Both are in the dev
+  shell only. The examples do not cover much: the first review of the link and
+  tag scanners found six wrong results that no example catches.
+- Fuzzing over the stream's properties: nesting, span order and containment,
+  complete table rows, equal streams for equal input, and `Document.events`
+  equal to the parser's events.
+- Linearity over cmark's pathological inputs and the two capped outputs.
+
+## Out of v0.1
+
+Front matter, footnotes, math, and GFM alerts. None of them is in either spec.
+Each can become an `Extension` later. HTML inside Markdown stays opaque, and
+baskingspot/html parses it.
