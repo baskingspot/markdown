@@ -25,11 +25,13 @@ pub const Data = union(enum) {
     /// writes closing markup needs no stack.
     exit: Element,
     /// Literal text, with escapes and character references resolved. One run
-    /// of text can arrive as several events, and none of them crosses a line
-    /// ending except inside a code block.
+    /// of text can arrive as several events. Only a code block's text holds
+    /// line endings, each as `\n`: a code span has a space there, and other
+    /// text a break event.
     text: []const u8,
     /// Raw HTML, uninterpreted, inside `.html_block` or `.html_inline`. It can
-    /// arrive in pieces, as text does.
+    /// arrive in pieces, as text does, but a piece never ends inside a tag's
+    /// name.
     html: []const u8,
     soft_break,
     hard_break,
