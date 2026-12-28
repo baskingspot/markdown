@@ -400,6 +400,9 @@ const Parser = struct {
     position: u32 = 0,
     line_number: u32 = 0,
     line_end: u32 = 0,
+    /// The sibling before the newest node, for `removeNode`. Nodes link forward
+    /// only, and a walk from the first sibling is quadratic over a document.
+    newest_previous: Index = .none,
 
     fn current(self: *const Parser) Index {
         return self.stack.items[self.stack.items.len - 1];
@@ -1080,6 +1083,7 @@ const Parser = struct {
             .last_line_blank = false,
             .last_line_checked = false,
         });
+        self.newest_previous = self.node(container).last_child;
         if (self.node(container).last_child != .none) {
             self.node(self.node(container).last_child).next_sibling = index;
         } else {
@@ -1214,22 +1218,20 @@ const Parser = struct {
         return blank;
     }
 
+    /// Unlinks a paragraph that had no content of its own. It is the newest
+    /// node: a paragraph has no children, and it closes before another opens.
     fn removeNode(self: *Parser, index: Index) void {
-        const removed_node = self.node(index);
-        var previous: Index = .none;
-        if (removed_node.parent != .none) {
-            var child = self.node(removed_node.parent).first_child;
-            while (child != index) : (child = self.node(child).next_sibling) previous = child;
+        const removed = self.node(index);
+        const parent = self.node(removed.parent);
+        assert(@backingInt(index) == self.nodes.items.len - 1);
+        assert(parent.last_child == index);
+        parent.last_child = self.newest_previous;
+        if (self.newest_previous == .none) {
+            parent.first_child = .none;
+        } else {
+            self.node(self.newest_previous).next_sibling = .none;
         }
-        if (previous != .none) {
-            self.node(previous).next_sibling = removed_node.next_sibling;
-        } else if (removed_node.parent != .none) {
-            self.node(removed_node.parent).first_child = removed_node.next_sibling;
-        }
-        if (removed_node.next_sibling == .none and removed_node.parent != .none) {
-            self.node(removed_node.parent).last_child = previous;
-        }
-        removed_node.data = .removed;
+        removed.data = .removed;
     }
 
     fn deinit(self: *Parser) void {
