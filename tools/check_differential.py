@@ -571,9 +571,15 @@ def is_loose_list_after_hr(doc, ours, oracle):
         return False
     if ours.count("<p>") <= oracle.count("<p>"):
         return False
-    if _whole(doc, r"[-*+] [^\n]*\n[ ]{0,3}(?:\*\*\*|---|___)\n\n(?:[ ]+[^\n]*|[-*+] [^\n]*)\n?"):
+    normalized = doc.replace("\r\n", "\n").replace("\r", "\n")
+    if re.fullmatch(r"[-+*][ \t]+(?:\*{3,}|-{3,}|_{3,})[ \t]*\n\n"
+                    r"(?:[ ]+[^\n]*|[-+*] [^\n]*)\n?", normalized):
         return True
-    return _whole(doc, r"[-*+] (?:\*\*\*|---|___)\n\n[-*+] [^\n]*\n?")
+    return re.fullmatch(
+        r"[-+*](?:[ \t]+[^\n]*)?\n[ ]{1,3}(?:\*{3,}|-{3,}|_{3,})[ \t]*\n"
+        r"[ \t]*\n[ ]+[^\n]*\n?",
+        normalized,
+    ) is not None
 
 
 def classify_gfm(doc, ours, oracle):
@@ -588,18 +594,27 @@ def classify_gfm(doc, ours, oracle):
             return "www-empty-domain"
     if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
         return "domain-leading-hyphen"
-    if _whole(doc, r"[^\n]*~[^\n]*[*_][^\n]*\n?") or _whole(doc, r"[^\n]*[*_][^\n]*~[^\n]*\n?"):
-        ours_markup = ours.count("<em>") + ours.count("<strong>")
-        oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
-        if ours_markup > oracle_markup:
-            return "strikethrough-breaks-emphasis"
-    if _whole(doc, r"(?:[^\n]*\n)*\[[^\]\n]*\]:[^\n]*\n[^\n]+\n[^\n]+\n?"):
+    if re.fullmatch(r"[A-Za-z0-9 \t\r\n*_~.,!?;:'\"()+@/>-]*", doc):
+        if "~" in doc and ("*" in doc or "_" in doc):
+            ours_markup = ours.count("<em>") + ours.count("<strong>")
+            oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
+            if ours_markup > oracle_markup:
+                return "strikethrough-breaks-emphasis"
+    lines = r"(?:\r\n|\r|\n)"
+    if re.fullmatch(r"(?:[^\r\n]*(?:\r\n|\r|\n))*\[[^\]\r\n]*\]:[^\r\n]*"
+                    + lines + r"[^\r\n]+" + lines + r"[^\r\n]+" + lines + r"?", doc):
         if "<table>" in ours and "<table>" in oracle:
-            match = re.search(r"^\[([^\]\n]*)\]:", doc, re.M)
+            match = re.search(r"(?:^|[\r\n])\[([^\]\r\n]*)\]:", doc)
             if match is not None:
                 label = f"[{match.group(1)}]:"
                 if label in oracle and label not in ours:
                     return "refdef-before-table"
+    if re.fullmatch(r"(?:[A-Za-z0-9]+\s+)?[A-Za-z0-9._+-]+@\.[A-Za-z0-9._-]+\n?", doc):
+        if oracle.count("mailto:") > ours.count("mailto:"):
+            return "email-domain-leading-period"
+    if re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9._-]*@[A-Za-z0-9._-]*\n?", doc):
+        if ours != oracle:
+            return "email-multiple-at"
     if _whole(doc, r"[^\n]+\n[|\-: \t]*-[|\-: \t]*\n[^\n]+\n[|\-: \t]*-[|\-: \t]*\n?"):
         if "<table>" in ours and "<table>" not in oracle:
             return "table-after-failed-delimiter"
@@ -629,8 +644,8 @@ def is_gfm_mismatch(doc):
     return base_oracles_agree(doc)
 
 
-def shrink(doc, predicate, budget=150):
-    """Delete lines, then characters, while the predicate holds."""
+def shrink(doc, predicate, budget=300):
+    """Delta-debug lines, then characters, while the predicate holds."""
     calls = [0]
 
     def holds(candidate):
@@ -639,18 +654,29 @@ def shrink(doc, predicate, budget=150):
         calls[0] += 1
         return predicate(candidate)
 
-    lines = doc.splitlines(keepends=True)
-    changed = True
-    while changed and len(lines) > 1 and calls[0] < budget:
-        changed = False
-        for i in range(len(lines)):
-            candidate = "".join(lines[:i] + lines[i + 1 :])
-            if holds(candidate):
-                lines = lines[:i] + lines[i + 1 :]
-                changed = True
-                break
-    doc = "".join(lines)
+    def ddmin(items, join):
+        count = 2
+        while len(items) >= 2 and calls[0] < budget:
+            chunk = (len(items) + count - 1) // count
+            reduced = False
+            for start in range(0, len(items), chunk):
+                candidate = join(items[:start] + items[start + chunk :])
+                if holds(candidate):
+                    items = items[:start] + items[start + chunk :]
+                    count = max(1, count - 1)
+                    reduced = True
+                    break
+            if not reduced:
+                if count >= len(items):
+                    break
+                count = min(len(items), count * 2)
+        return items
 
+    lines = ddmin(doc.splitlines(keepends=True), "".join)
+    doc = "".join(lines)
+    if len(doc) > 1:
+        doc = "".join(ddmin(list(doc), "".join))
+    # One greedy pass catches single-character removals ddmin skipped.
     index = 0
     while index < len(doc) and calls[0] < budget:
         candidate = doc[:index] + doc[index + 1 :]
@@ -659,6 +685,35 @@ def shrink(doc, predicate, budget=150):
         else:
             index += 1
     return doc
+
+
+SELF_TESTS = [
+    {
+        "name": "decoded-backslash-in-autolink",
+        "mode": "gfm",
+        "input": "http://x\\[\n",
+        "bad_ours": "<p><a href=\"http://x%5B\">http://x[</a></p>\n",
+    },
+]
+
+
+def verify_self_tests():
+    """A stored wrong output must stay a failure, never a named exception."""
+    failures = 0
+    for case in SELF_TESTS:
+        if case["mode"] == "core":
+            oracle = cmark_plain(case["input"])
+            name = classify_core(case["input"], case["bad_ours"], oracle)
+        else:
+            oracle = normalize_inputs(cmark_gfm_ext(case["input"]))
+            name = classify_gfm(case["input"], case["bad_ours"], oracle)
+        if case["bad_ours"] == oracle:
+            print(f"self-test {case['name']}: fixture is not wrong")
+            failures += 1
+        elif name is not None:
+            print(f"self-test {case['name']}: wrong output excused as {name}")
+            failures += 1
+    return failures
 
 
 def verify_known_cases():
@@ -733,6 +788,8 @@ def main():
         if shutil.which(binary) is None:
             sys.exit(f"{binary} is not on PATH; enter the dev shell (direnv) first")
 
+    if verify_self_tests() != 0:
+        sys.exit(1)
     if verify_known_cases() != 0:
         sys.exit(1)
 

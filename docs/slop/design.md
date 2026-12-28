@@ -222,8 +222,8 @@ strings. That also keeps the block tree in memory. Measure it before a release.
     and `.`; cmark-gfm differs on both.
   - protocol-autolink: GFM §6.9 adds the scheme after a valid email; cmark-gfm
     swallows preceding punctuation and links an empty local part.
-  - email-multiple-at: GFM §6.9 does not order candidates when several `@`
-    appear; cmark-gfm drops the address.
+  - email-multiple-at: GFM §6.9 rejects `.@.z` because its domain starts with a
+    period, and `o@r.` has no valid domain; cmark-gfm links `.@.z`.
   - email-domain-leading-period: GFM §6.9 requires one or more characters before
     a period in the domain; cmark-gfm links a leading period.
   - vtab-table-delimiter: GFM §4.10 trims spaces in a delimiter row; cmark-gfm
