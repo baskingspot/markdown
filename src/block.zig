@@ -553,7 +553,9 @@ const Parser = struct {
             } else if (!indented and first == '<' and try self.startHtml(container, cursor)) {
                 // The HTML block consumed the opening line.
             } else if (!indented and self.node(container.*).data == .paragraph) {
+                const paragraph_index = container.*;
                 if (!try self.startSetext(container, cursor, all_matched)) {
+                    if (self.node(paragraph_index).data == .removed) break;
                     if (!try self.startThematicOrList(
                         container,
                         cursor,
@@ -774,12 +776,18 @@ const Parser = struct {
     }
 
     fn startTableRow(self: *Parser, container: *Index, cursor: *Cursor) Allocator.Error!bool {
+        if (cursor.offset == cursor.line.end) return false;
         const table = if (self.node(container.*).data == .table_body)
             self.node(container.*).parent
         else
             container.*;
         const line = cursor.source[cursor.first_nonspace..cursor.line.end];
-        const ranges = try splitRow(self.gpa, line) orelse return false;
+        const ranges = try splitRow(self.gpa, line) orelse {
+            try self.closeTo(table);
+            try self.closeToParent(table);
+            container.* = self.current();
+            return false;
+        };
         defer self.gpa.free(ranges);
         const columns = self.node(table).data.table.alignments.len;
         const actual = @min(ranges.len, columns);
@@ -947,6 +955,7 @@ const Parser = struct {
                     null;
                 if (task != null and task.?.marker.start == cursor.first_nonspace) {
                     cursor.advance(3, .bytes);
+                    if (onlySpacesTabs(cursor.source[cursor.offset..cursor.line.end])) return;
                 }
                 const paragraph = try self.addChild(
                     container,
@@ -1315,7 +1324,7 @@ fn setextLevel(line: []const u8) ?u3 {
     if (line.len == 0 or (line[0] != '=' and line[0] != '-')) return null;
     const character = line[0];
     const run = fenceRun(line, character);
-    for (line[run..]) |c| if (c != ' ') return null;
+    for (line[run..]) |c| if (c != ' ' and c != '\t') return null;
     return if (character == '=') 1 else 2;
 }
 
@@ -1428,6 +1437,8 @@ const CellRange = struct {
 
 fn splitRow(arena: Allocator, bytes: []const u8) Allocator.Error!?[]CellRange {
     if (bytes.len == 0) return null;
+    const trimmed = mem.trim(u8, bytes, " \t");
+    if (trimmed.len == 1 and trimmed[0] == '|') return null;
     var cells: ArrayList(CellRange) = .empty;
     var owned = false;
     defer if (!owned) cells.deinit(arena);
@@ -1446,8 +1457,10 @@ fn splitRow(arena: Allocator, bytes: []const u8) Allocator.Error!?[]CellRange {
         }
         i += 1;
     }
-    if (start < bytes.len or bytes[bytes.len - 1] != '|') {
-        try appendCellRange(arena, &cells, bytes, start, @intCast(bytes.len));
+    const content_end = mem.trimEnd(u8, bytes, " \t").len;
+    const trailing_pipe = content_end != 0 and bytes[content_end - 1] == '|';
+    if (start < content_end or !trailing_pipe) {
+        try appendCellRange(arena, &cells, bytes, start, @intCast(content_end));
     }
     if (cells.items.len == 0) return null;
     owned = true;

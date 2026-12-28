@@ -183,7 +183,20 @@ const Parser = struct {
         const numeric = start + 1 < self.end and input[start + 1] == '#';
         const limit: u32 = if (numeric) 10 else 34;
         var end = start + 1;
-        while (end < self.end and end - start < limit and input[end] != ';') end += 1;
+        if (numeric) {
+            end += 1;
+            const base: u8 = if (end < self.end and (input[end] == 'x' or input[end] == 'X')) blk: {
+                end += 1;
+                break :blk 16;
+            } else 10;
+            while (end < self.end and end - start < limit) {
+                _ = std.fmt.charToDigit(input[end], base) catch break;
+                end += 1;
+            }
+        } else {
+            while (end < self.end and end - start < limit and
+                ascii.isAlphanumeric(input[end])) end += 1;
+        }
         if (end < self.end and input[end] == ';') {
             const raw = input[start .. end + 1];
             const decoded = try link_scan.decode(self.arena, raw);
@@ -229,8 +242,10 @@ const Parser = struct {
                 while (trailing < raw.len and
                     (raw[raw.len - trailing - 1] == ' ' or raw[raw.len - trailing - 1] == '\t'))
                 {
-                    if (raw[raw.len - trailing - 1] == ' ') spaces += 1;
                     trailing += 1;
+                }
+                if (raw.len != 0 and raw[raw.len - 1] == ' ') {
+                    while (spaces < raw.len and raw[raw.len - spaces - 1] == ' ') spaces += 1;
                 }
                 if (trailing != 0) self.trimTextEnd(last, trailing);
             }
