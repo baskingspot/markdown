@@ -751,6 +751,13 @@ const Parser = struct {
         }
 
         self.node(paragraph_index).data.paragraph.count -= 1;
+        if (self.node(paragraph_index).data.paragraph.count != 0) {
+            const last = self.lines.items[
+                self.node(paragraph_index).data.paragraph.first +
+                    self.node(paragraph_index).data.paragraph.count - 1
+            ];
+            self.node(paragraph_index).span.end = last.end;
+        }
         try self.closeToParent(paragraph_index);
         container.* = self.current();
         const alignments = try self.arena.dupe(Event.Alignment, candidate_alignments);

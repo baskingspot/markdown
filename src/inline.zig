@@ -830,7 +830,7 @@ const Parser = struct {
             !mem.startsWith(u8, self.content.bytes[start..self.end], "www.")) return null;
         const domain = checkDomain(self.content.bytes, start, self.end, false);
         if (domain == 0) return null;
-        return self.finishExtended(start, start + domain, .www);
+        return self.finishExtended(start, start, start + domain, .www);
     }
 
     fn parseUrl(self: *Parser, start: u32) Allocator.Error!?u32 {
@@ -849,7 +849,7 @@ const Parser = struct {
             !ascii.eqlIgnoreCase(scheme, "ftp")) return null;
         const domain = checkDomain(input, start + 3, self.end, true);
         if (domain == 0) return null;
-        return self.finishExtended(scheme_start, start + 3 + domain, .url);
+        return self.finishExtended(scheme_start, start + 3, start + 3 + domain, .url);
     }
 
     const ExtendedKind = enum { www, url, email, mailto, xmpp };
@@ -857,6 +857,7 @@ const Parser = struct {
     fn finishExtended(
         self: *Parser,
         start: u32,
+        domain_start: u32,
         domain_end: u32,
         kind: ExtendedKind,
     ) Allocator.Error!?u32 {
@@ -865,7 +866,7 @@ const Parser = struct {
         while (end < self.end and !isAsciiWhitespace(self.content.bytes[end]) and
             self.content.bytes[end] != '<') end += 1;
         end = autolinkDelim(self.content.bytes, start, end);
-        if (end <= start) return null;
+        if (end <= start or (kind == .url and end <= domain_start)) return null;
         if (kind != .www and self.node(0).last_child != none) {
             const previous = self.node(0).last_child;
             if (self.node(previous).data == .text and self.node(previous).end >= start) {
