@@ -17,7 +17,7 @@ All notable changes to markdown are recorded here. The format follows
 ### Changed
 
 - `Parser.Options.extensions` defaults to `markdown.gfm`. `.full` now names all six extensions, including `math` and `footnotes`; code that passed `.full` to mean GFM must pass `markdown.gfm`.
-- `Parser` parses a 2.1 MB document in 11.2 ms instead of 15.4 ms, and the CommonMark spec in 1.07 ms instead of 1.31 ms. The CommonMark spec parse drops from 2,663 allocations to 1,039.
+- `Parser` parses a 2.1 MB document in 11.5 ms instead of 15.4 ms, and the CommonMark spec in 1.07 ms instead of 1.31 ms. The CommonMark spec parse drops from 2,663 allocations to 1,039.
 
 ### Fixed
 
