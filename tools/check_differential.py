@@ -740,18 +740,22 @@ def shrink(doc, predicate, budget=300):
                 count = min(len(items), count * 2)
         return items
 
-    lines = ddmin(doc.splitlines(keepends=True), "".join)
-    doc = "".join(lines)
-    if len(doc) > 1:
-        doc = "".join(ddmin(list(doc), "".join))
-    # One greedy pass catches single-character removals ddmin skipped.
-    index = 0
-    while index < len(doc) and calls[0] < budget:
-        candidate = doc[:index] + doc[index + 1 :]
-        if holds(candidate):
-            doc = candidate
-        else:
-            index += 1
+    while calls[0] < budget:
+        before = doc
+        if len(doc) > 1:
+            doc = "".join(ddmin(doc.splitlines(keepends=True), "".join))
+        if len(doc) > 1:
+            doc = "".join(ddmin(list(doc), "".join))
+        # One greedy pass catches single-character removals ddmin skipped.
+        index = 0
+        while index < len(doc) and calls[0] < budget:
+            candidate = doc[:index] + doc[index + 1 :]
+            if holds(candidate):
+                doc = candidate
+            else:
+                index += 1
+        if doc == before:
+            break
     return doc
 
 
