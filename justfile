@@ -72,6 +72,16 @@ fmt:
     oxfmt {{ markdown }}
     just --fmt
 
+[doc("Run the benchmarks; args pass to the binary: just bench --benchtime=250ms --filter=Inline")]
+[group("bench")]
+bench *ARGS:
+    zig build bench -- {{ ARGS }}
+
+[doc("Run every benchmark once: proves the suite builds and runs, without measuring")]
+[group("bench")]
+bench-smoke:
+    zig build bench -- --benchtime=8x --count=1 --no-env
+
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test lint
+ci: test bench-smoke lint

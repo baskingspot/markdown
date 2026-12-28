@@ -89,6 +89,26 @@ pub fn build(b: *std.Build) !void {
     const mutation = b.addTest(.{ .root_module = fuzz_mod, .use_llvm = true });
     fuzz_step.dependOn(&b.addRunArtifact(mutation).step);
 
+    // Benchmarks need their own optimized build of the sources: `mod` follows
+    // the -Doptimize mode, Debug by default. The suite root imports the files
+    // by path, so it can time the passes and tables that are not public.
+    if (b.lazyImport(@This(), "testingx")) |testingx_build| {
+        const run_bench = testingx_build.addBench(b, .{
+            .module = testingx.module("testingx"),
+            .root_source_file = b.path("src/bench.zig"),
+            .imports = &.{.{
+                .name = "spec.txt",
+                .module = b.createModule(.{
+                    .root_source_file = b.path("test/commonmark/spec.txt"),
+                }),
+            }},
+            .target = target,
+        });
+        run_bench.addPassthruArgs();
+        const bench_step = b.step("bench", "Run the benchmarks; args pass through after --");
+        bench_step.dependOn(&run_bench.step);
+    }
+
     // The developer driver behind tools/check_differential.py and
     // tools/pathological.py. Not part of the package.
     const render_mod = b.createModule(.{
