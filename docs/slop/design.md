@@ -124,6 +124,79 @@ writing one byte at `marker.start + 1`.
 Not in the events, because the span and the source give it: the bullet
 character, the fence length, ATX or setext, and inline or reference link.
 
+## Extensions
+
+`Extension` names six features. The four GFM extensions (tables,
+strikethrough, autolinks, task_items) are `options.gfm` and the default for
+`Parser.Options`. `math` and `footnotes` are opt-in. `.empty` is CommonMark and
+`.full` is all six. With an extension off, behavior is the baseline spec
+behavior, byte for byte.
+
+### Math
+
+`math` parses Pandoc's `tex_math_dollars` syntax as commonmark-hs implements
+it. Every example in commonmark-hs's `commonmark-extensions/test/math.md`
+(fetched 2026-12-28) is a test vector.
+
+- `$...$` is `.inline_math`; `$$...$$` is `.display_math`.
+- A run of three or more `$` is literal text and starts no math.
+- Inline math: the opening `$` must not be followed by ASCII whitespace. The
+  closing `$` must not be preceded by ASCII whitespace and must not be followed
+  by an ASCII digit. The opener may be followed by a digit.
+- Display math: content may start and end with whitespace, and may contain a
+  single `$`. Only `$$` closes it.
+- An inline closer is the next unescaped `$` outside balanced `{}` and TeX
+  comments. If that candidate fails the whitespace or digit rule, the opener
+  is literal and scanning resumes after the opener, so `$a $b$` is literal
+  `$a ` then math `b`.
+- A display closer is the next unescaped `$$` outside balanced `{}` and TeX
+  comments. If none exists, the `$$` is literal and no inner `$` starts inline
+  math: `$$x$` stays literal.
+- A backslash escapes the next byte when an odd number of backslashes precede
+  it: `\$` does not delimit, `\\$` does. `%` with odd parity starts a TeX
+  comment through the next newline. Braces and dollars in a comment do not
+  count, the comment bytes stay in the content, and a backslash at the newline
+  does not escape it.
+- Math is parsed inside one paragraph leaf. A blank line or a block start ends
+  it. Line endings inside math are `\n`.
+- Events: enter `.inline_math` or `.display_math`, one `.math` event with the
+  bytes between the delimiters, exit. No child elements. The element span
+  covers both delimiters; the `.math` span covers the content.
+- `HtmlWriter` writes `<span class="math inline">\(...\)</span>` and
+  `<span class="math display">\[...\]</span>`, with the content escaped as
+  text. Inside an image description, math bytes are text.
+
+### Footnotes
+
+`footnotes` parses `[^label]` references and `[^label]:` definitions,
+following cmark-gfm's footnotes extension. `test/gfm/extensions.txt` has two
+footnote examples the conformance suite skipped.
+
+- A label is nonempty and contains no `[`, `]`, or ASCII whitespace. A line
+  shaped like `[^a b]:` is a link reference definition, not a footnote.
+- Labels match like CommonMark link labels: Unicode case fold, whitespace
+  trimmed and collapsed. Events carry the normalized label, so a definition
+  and its references compare equal with `mem.eql`.
+- A definition starts at 0 to 3 spaces indent at the start of a line and
+  interrupts a paragraph. It is a container like a list item: content after
+  `:` on the first line has leading spaces stripped; later lines belong to the
+  definition when indented at least 4 columns; blank lines are allowed when
+  the next non-blank line is indented. A block start at lower indent ends it.
+  Its children are ordinary blocks. The first definition for a label wins; a
+  later definition with the same label is consumed and emits no event.
+- A reference is recognized only where an inline link is not formed.
+  `[^a](url)` is a link, `![^a]` with a definition is `!` followed by a
+  reference, and `[a[^b]](url)` is a link holding a reference. A reference to
+  an undefined label stays literal text. `\[^a]` stays literal.
+- Events: `.footnote_definition: Footnote` with the definition's blocks as
+  children, and `.footnote_reference: Footnote` with no children. The
+  definition span starts at `[` and ends at the end of its last content line;
+  the reference span covers `[^label]`.
+- `HtmlWriter` does not collect footnotes into a section. A definition wrapper
+  writes nothing and its blocks write in place. A reference writes the literal
+  `[^label]` text. Numbering, backrefs, and the end section need the whole
+  document and belong to the consumer.
+
 ## Errors
 
 Every byte sequence is a valid document, so there is no syntax error and no
@@ -268,6 +341,6 @@ strings. That also keeps the block tree in memory. Measure it before a release.
 
 ## Out of v0.1
 
-Front matter, footnotes, math, and GFM alerts. None of them is in either spec.
-Each can become an `Extension` later. HTML inside Markdown stays opaque, and
-baskingspot/html parses it.
+Front matter and GFM alerts. Neither is in either spec. Each can become an
+`Extension` later. HTML inside Markdown stays opaque, and baskingspot/html
+parses it.

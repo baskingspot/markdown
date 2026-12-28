@@ -35,9 +35,21 @@ Cap the size of a source you did not write. Parse time grows linearly with it, b
 
 For plain CommonMark, pass `.{ .extensions = .empty }` as the parser options.
 
+Two more extensions are off by default: `math` and `footnotes`. Add them to the default `markdown.gfm` set:
+
+```zig
+var extensions = markdown.gfm;
+extensions.insert(.math);
+extensions.insert(.footnotes);
+var parser: markdown.Parser = try .init(gpa, source, .{ .extensions = extensions });
+```
+
+`math` parses `$...$` and `$$...$$` as `.inline_math` and `.display_math` elements whose contents arrive as one `.math` event, with no inline parsing inside. `footnotes` parses `[^label]:` definitions and `[^label]` references as `.footnote_definition` and `.footnote_reference` elements whose labels are normalized like link labels. Definitions take precedence over link reference definitions. `HtmlWriter` writes math as `<span class="math inline">` or `<span class="math display">`; it leaves footnote definitions in place and writes references as literal `[^label]`, because numbering and backrefs need the whole document.
+
 Not implemented:
 
-- Front matter, footnotes, math, and GFM alerts. None of them is in either spec.
+- Front matter and GFM alerts. Neither is in either spec.
+- Collecting footnotes into an end section. The events carry definitions and references; the consumer numbers and lays them out.
 - Parsing the HTML inside Markdown. It arrives as `.html` events, uninterpreted. [`html`](https://github.com/baskingspot/html) parses it.
 - Editing a `Document`, or writing Markdown back out.
 

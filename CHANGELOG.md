@@ -8,5 +8,12 @@ All notable changes to markdown are recorded here. The format follows
 ### Added
 
 - `Parser` reads CommonMark 0.31.2 and the GFM tables, strikethrough, autolinks, and task list items into events with byte offsets. Turn the extensions off with `.{ .extensions = .empty }`.
+- `Extension.math` parses `$...$` inline and `$$...$$` display math. Events open `.inline_math` or `.display_math` and carry the raw source as one `.math` event; inline parsing does not run inside it. `HtmlWriter` writes `<span class="math inline">` or `<span class="math display">`.
+- `Extension.footnotes` parses `[^label]:` definitions and `[^label]` references as `.footnote_definition` and `.footnote_reference` events. Definitions take precedence over link reference definitions; labels are normalized like link labels.
+- `markdown.gfm` names the four GFM extensions.
 - `Document` holds the same events as a tree.
 - `HtmlWriter` and `renderHtml` write the HTML the specs print. Choose `.trusted` or `.untrusted`; there is no default.
+
+### Changed
+
+- `Parser.Options.extensions` defaults to `markdown.gfm`. `.full` now names all six extensions, including `math` and `footnotes`; code that passed `.full` to mean GFM must pass `markdown.gfm`.
