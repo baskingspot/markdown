@@ -211,16 +211,16 @@ test "children skips over descendants, and a subtree's events stop at its end" {
     try testing.expectEqual(.thematic_break, std.meta.activeTag(document.node(rule).data));
 
     var depth: i32 = 0;
-    var texts: u32 = 0;
+    var text_len: usize = 0;
     var subtree = document.events(quote);
     while (subtree.next()) |event| switch (event.data) {
         .enter => depth += 1,
         .exit => depth -= 1,
-        .text => texts += 1,
+        .text => |bytes| text_len += bytes.len,
         else => {},
     };
     try testing.expectEqual(0, depth);
-    try testing.expectEqual(3, texts);
+    try testing.expectEqual("onetwo c".len, text_len);
 
     var leaf = document.events(rule);
     try testing.expectEqual(.thematic_break, std.meta.activeTag(leaf.next().?.data));
