@@ -54,8 +54,8 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
     errdefer arena.deinit();
     const tree = try block.parse(arena.allocator(), source, parser_options.extensions);
     var pending: ArrayList(Step) = .empty;
-    if (tree.node(.root).last_child != .none) {
-        try pending.append(arena.allocator(), .{ .enter = tree.node(.root).last_child });
+    if (tree.node(.root).first_child != .none) {
+        try pending.append(arena.allocator(), .{ .enter = tree.node(.root).first_child });
     }
     return .{
         .arena = arena,
@@ -89,9 +89,9 @@ pub fn next(self: *Parser) Allocator.Error!?Event {
             },
             .enter => |index| {
                 if (self.tree.node(index).data == .removed) continue;
-                if (self.tree.node(index).previous_sibling != .none) {
+                if (self.tree.node(index).next_sibling != .none) {
                     try self.pending.append(self.arena.allocator(), .{
-                        .enter = self.tree.node(index).previous_sibling,
+                        .enter = self.tree.node(index).next_sibling,
                     });
                 }
                 return try self.enter(index);
@@ -111,8 +111,8 @@ fn enter(self: *Parser, index: block.Index) Allocator.Error!Event {
         .index = index,
         .element = event_element,
     } });
-    if (node.last_child != .none) {
-        try self.pending.append(self.arena.allocator(), .{ .enter = node.last_child });
+    if (node.first_child != .none) {
+        try self.pending.append(self.arena.allocator(), .{ .enter = node.first_child });
     } else {
         try self.queueLeaf(index);
     }
@@ -165,7 +165,10 @@ fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
         .table_body => .table_body,
         .table_row => .table_row,
         .table_cell => |cell| .{ .table_cell = .{
-            .kind = if (self.tree.node(node.parent).data == .table_head) .header else .data,
+            .kind = if (self.tree.node(self.tree.node(node.parent).parent).data == .table_head)
+                .header
+            else
+                .data,
             .alignment = self.tree.node(
                 self.tree.node(node.parent).parent,
             ).data.table.alignments[cell.column],
@@ -207,6 +210,34 @@ test "pull events nest and finish" {
     try testing.expectEqual(@as(u32, 0), depth);
     try testing.expect(events > 10);
     try testing.expectEqual(@as(?Event, null), try parser.next());
+}
+
+test "siblings stay in source order at every depth" {
+    var parser: Parser = try .init(
+        testing.allocator,
+        "# A *b*\n\n> - one\n> - two `c`\n\n***\n",
+        .{},
+    );
+    defer parser.deinit();
+    const first = (try parser.next()).?;
+    try testing.expect(first.data.enter == .heading);
+    var saw_one = false;
+    var saw_two = false;
+    var saw_quote = false;
+    var last = first;
+    while (try parser.next()) |event| {
+        if (event.data == .enter and event.data.enter == .block_quote) saw_quote = true;
+        if (event.data == .text and mem.eql(u8, event.data.text, "one")) {
+            try testing.expect(!saw_two);
+            saw_one = true;
+        }
+        if (event.data == .text and mem.eql(u8, event.data.text, "two `c`")) saw_two = true;
+        last = event;
+    }
+    try testing.expect(saw_quote);
+    try testing.expect(saw_one);
+    try testing.expect(saw_two);
+    try testing.expect(last.data == .thematic_break);
 }
 
 test "the parser can move after init" {
