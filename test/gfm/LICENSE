@@ -1,0 +1,10 @@
+The files in this directory are derived from upstream works licensed under
+CC-BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
+
+`spec.txt` holds the examples from the GitHub Flavored Markdown Spec,
+Version 0.29-gfm (2019-04-06), https://github.github.com/gfm/. The published
+specification is based on the CommonMark Spec by John MacFarlane.
+
+`extensions.txt` is copied from https://github.com/github/cmark-gfm at
+0.29.0.gfm.14 (commit 7fe8904ee31fa24b772ae565c4908b1394850de6),
+test/extensions.txt, Copyright Yuki Izumi.

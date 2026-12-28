@@ -1,0 +1,308 @@
+//! Replays the event-stream properties on a corpus under `just test`, and
+//! mutates the same input space under `just fuzz`.
+
+const std = @import("std");
+const Io = std.Io;
+const mem = std.mem;
+const testing = std.testing;
+
+const markdown = @import("markdown");
+const testingx = @import("testingx");
+
+test "document properties hold on the seed corpus" {
+    try testingx.fuzzBytes({}, 2048, check, .{ .corpus = &.{
+        "",
+        "a",
+        "# A *b* **c** ~~d~~ `e` [f](g \"h\") ![i](j)",
+        "> - one\n> - two\n>\n> para\n\n1. x\n2. y\n",
+        "***\n---\n___\n\n    code\n\n```zig\nfn f() void {}\n```\n",
+        "| a | b |\n| :- | -: |\n| 1 |\n| 2 | 3 | 4 |\n| only |\n",
+        "www.example.com http://a.b/c?d=e https://x.y/(z) foo@bar.baz mailto:a@b.c xmpp:a@b.c/r",
+        "foo <b>bar</b> <!-- c --> <script>x</script> <?p?> <!D [ ]>",
+        "&amp; &#35; &#x23; &#0; &copy; &ngE; &MadeUp; &nbsp",
+        "\\*not em\\* \\<tag\\> \\\\ \\",
+        "[a]: /url \"title\"\n[b]: <a b>\n[c]: /u 't'\n\n[a] [B] [c][] ![a]\n",
+        "- [ ] open\n- [x] done\n- [X] done\n- [] no\n",
+        "a\tb\t\tc\n\n\tcode\tblock\n",
+        "line  \nbreak\\\nnext\r\nwin\rline",
+        "\x00abc\x00",
+        "\xef\xbb\xbf# bom heading",
+        "\xff\xfe invalid \xc3 utf8 \xed\xa0\x80",
+        "~~strike~~ ~one~ ~~~no~~~ ~unclosed\n",
+        "a | b\n- | -\nc | d\n",
+        repeated("> > > deep\n\n", 20),
+        repeated("[", 40) ++ "x" ++ repeated("]", 40),
+        repeated("*a **b ", 20) ++ "c" ++ repeated(" b** a*", 20),
+        "[x](<a b>(c)) [y](url \"ti(tle)\") [z](<>)",
+    } });
+}
+
+fn repeated(comptime unit: []const u8, comptime times: usize) *const [unit.len * times]u8 {
+    comptime {
+        var buffer: [unit.len * times]u8 = undefined;
+        for (0..times) |i| {
+            @memcpy(buffer[i * unit.len ..][0..unit.len], unit);
+        }
+        return &buffer;
+    }
+}
+
+fn check(_: void, source: []const u8) !void {
+    errdefer std.debug.print("fuzz input: {f}\n", .{std.zig.fmtString(source)});
+    const gpa = testing.allocator;
+    const options: markdown.Parser.Options = .{ .extensions = .full };
+
+    var first = try markdown.Parser.init(gpa, source, options);
+    defer first.deinit();
+    var second = try markdown.Parser.init(gpa, source, options);
+    defer second.deinit();
+
+    var events: std.ArrayList(markdown.Event) = .empty;
+    defer events.deinit(gpa);
+
+    try checkStream(gpa, source, &first, &second, &events);
+
+    // The document tree, when read back, gives the same event stream as the
+    // parser did.
+    var document = try markdown.Document.init(gpa, source, options);
+    defer document.deinit();
+    var from_tree = document.events(.root);
+    for (events.items) |stored| {
+        const current = from_tree.next() orelse return error.TreeTooShort;
+        if (!stored.eql(current)) return error.DocumentDiffersFromParser;
+    }
+    if (from_tree.next() != null) return error.TreeTooLong;
+
+    // Rendering through the public entry point and through HtmlWriter over the
+    // document's events must agree.
+    var from_source: Io.Writer.Allocating = .init(gpa);
+    defer from_source.deinit();
+    try markdown.renderHtml(gpa, source, &from_source.writer, options, .trusted);
+
+    var from_document: Io.Writer.Allocating = .init(gpa);
+    defer from_document.deinit();
+    var writer = markdown.HtmlWriter.init(&from_document.writer, .trusted);
+    var tree_events = document.events(.root);
+    while (tree_events.next()) |event| try writer.write(event);
+
+    if (!mem.eql(u8, from_source.written(), from_document.written())) {
+        return error.HtmlWriterDisagrees;
+    }
+    if (mem.findScalar(u8, from_source.written(), 0) != null) {
+        return error.NulInHtml;
+    }
+}
+
+const Frame = struct {
+    enter: markdown.Event,
+    element: markdown.Event.Element,
+    /// The smallest start offset the next child may have.
+    last_end: u32,
+};
+
+const TableState = struct {
+    alignments: []const markdown.Alignment,
+    in_row: bool = false,
+    row_cells: u32 = 0,
+    in_head: bool = false,
+    in_body: bool = false,
+    head_rows: u32 = 0,
+    body_rows: u32 = 0,
+    cells: u32 = 0,
+};
+
+/// Checks every stream invariant while stepping `first` against `second`, and
+/// appends the first parser's events for the caller.
+fn checkStream(
+    gpa: mem.Allocator,
+    source: []const u8,
+    first: *markdown.Parser,
+    second: *markdown.Parser,
+    events: *std.ArrayList(markdown.Event),
+) !void {
+    var frames: std.ArrayList(Frame) = .empty;
+    defer frames.deinit(gpa);
+    var root_last_end: u32 = 0;
+    var table: ?TableState = null;
+    const source_len: u32 = @intCast(source.len);
+
+    while (true) {
+        const a = try first.next();
+        const b = try second.next();
+        if ((a == null) != (b == null)) return error.NondeterministicStreamLength;
+        if (a == null) break;
+        const event = a.?;
+        const twin = b.?;
+        if (!event.eql(twin)) return error.NondeterministicEvent;
+        try events.append(gpa, event);
+
+        if (event.span.start > event.span.end) return error.InvertedSpan;
+        if (event.span.end > source_len) return error.SpanPastSource;
+
+        // Containment in the open parent.
+        if (frames.items.len > 0) {
+            const parent = frames.items[frames.items.len - 1].enter.span;
+            if (event.span.start < parent.start) return error.ChildBeforeParent;
+            if (event.span.end > parent.end) return error.ChildPastParent;
+        } else if (event.span.start < root_last_end) {
+            return error.OverlappingSiblings;
+        }
+
+        // Only the events an element allows inside it.
+        if (frames.items.len > 0) {
+            const parent = frames.items[frames.items.len - 1].element;
+            switch (parent) {
+                .code_span => switch (event.data) {
+                    .text => {},
+                    .exit => |element| {
+                        if (element != .code_span) return error.NestedInCodeSpan;
+                    },
+                    else => return error.NonTextInCodeSpan,
+                },
+                .html_inline, .html_block => switch (event.data) {
+                    .html => {},
+                    .exit => |element| {
+                        if (element != .html_inline and element != .html_block) {
+                            return error.NestedInHtml;
+                        }
+                    },
+                    else => return error.NonHtmlInHtml,
+                },
+                else => {},
+            }
+        }
+
+        // NUL never reaches a consumer, text or HTML.
+        switch (event.data) {
+            .text => |bytes| if (mem.findScalar(u8, bytes, 0) != null) return error.NulInText,
+            .html => |bytes| if (mem.findScalar(u8, bytes, 0) != null) return error.NulInHtmlEvent,
+            else => {},
+        }
+
+        switch (event.data) {
+            .enter => |element| {
+                const parent_level_last_end = if (frames.items.len > 0)
+                    &frames.items[frames.items.len - 1].last_end
+                else
+                    &root_last_end;
+                if (event.span.start < parent_level_last_end.*) return error.OverlappingSiblings;
+                parent_level_last_end.* = event.span.end;
+
+                try checkEnter(element, frames.items, &table, event.span);
+                try frames.append(gpa, .{
+                    .enter = event,
+                    .element = element,
+                    .last_end = event.span.start,
+                });
+            },
+            .exit => |element| {
+                if (frames.items.len == 0) return error.ExitWithoutEnter;
+                const frame = frames.pop().?;
+                if (frame.element != element) return error.MismatchedExit;
+                const as_enter = markdown.Event{
+                    .span = frame.enter.span,
+                    .data = .{ .enter = element },
+                };
+                if (!as_enter.eql(.{ .span = event.span, .data = .{ .enter = element } })) {
+                    return error.ExitDiffersFromEnter;
+                }
+                try checkExit(element, &table);
+            },
+            else => {
+                const level_last_end = if (frames.items.len > 0)
+                    &frames.items[frames.items.len - 1].last_end
+                else
+                    &root_last_end;
+                if (event.span.start < level_last_end.*) return error.OverlappingSiblings;
+                level_last_end.* = event.span.end;
+            },
+        }
+    }
+    if (frames.items.len != 0) return error.UnclosedElement;
+    if (table != null) return error.TableOutsideEvents;
+}
+
+fn checkEnter(
+    element: markdown.Event.Element,
+    open: []const Frame,
+    table: *?TableState,
+    span: markdown.Event.Span,
+) !void {
+    _ = span;
+    switch (element) {
+        .paragraph => |spacing| if (spacing == .tight) {
+            if (open.len < 2) return error.TightParagraphOutsideItem;
+            if (open[open.len - 1].element != .list_item) return error.TightParagraphNotInItem;
+            switch (open[open.len - 2].element) {
+                .list => |list| if (list.spacing != .tight) return error.TightParagraphInLooseList,
+                else => return error.TightParagraphNotInList,
+            }
+        },
+        .table => |t| {
+            if (table.* != null) return error.NestedTable;
+            table.* = .{ .alignments = t.alignments };
+        },
+        .table_head => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            if (state.in_head or state.in_body or state.head_rows != 0) {
+                return error.MultipleTableHeads;
+            }
+            state.in_head = true;
+        },
+        .table_body => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            if (state.in_head or state.in_body) return error.MisplacedTableBody;
+            state.in_body = true;
+        },
+        .table_row => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            if (state.in_row) return error.NestedTableRow;
+            if (!state.in_head and !state.in_body) return error.RowOutsideSection;
+            state.in_row = true;
+            state.row_cells = 0;
+        },
+        .table_cell => |cell| {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            if (!state.in_row) return error.CellOutsideRow;
+            if (state.in_head != (cell.kind == .header)) return error.WrongCellKind;
+            if (state.row_cells >= state.alignments.len) return error.ExtraCell;
+            if (cell.alignment != state.alignments[state.row_cells]) {
+                return error.WrongCellAlignment;
+            }
+            state.row_cells += 1;
+            state.cells += 1;
+        },
+        else => {},
+    }
+}
+
+fn checkExit(element: markdown.Event.Element, table: *?TableState) !void {
+    switch (element) {
+        .table_row => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            if (state.row_cells != state.alignments.len) return error.IncompleteRow;
+            state.in_row = false;
+            if (state.in_head) {
+                state.head_rows += 1;
+            } else {
+                state.body_rows += 1;
+            }
+        },
+        .table_head => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            state.in_head = false;
+        },
+        .table_body => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            state.in_body = false;
+        },
+        .table => {
+            const state = table.* orelse return error.TablePartOutsideTable;
+            if (state.head_rows != 1) return error.TableWithoutHeadRow;
+            if (state.in_head or state.in_body or state.in_row) return error.TableUnclosedSection;
+            if (state.body_rows == 0 and state.in_body) return error.EmptyTableBody;
+            table.* = null;
+        },
+        else => {},
+    }
+}
