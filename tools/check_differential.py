@@ -715,7 +715,7 @@ def classify_gfm(doc, ours, oracle):
     if re.fullmatch(r"(?:https?://|www\.)[^\s\r\n]*\\[^\s\r\n]*_[^\s\r\n]*\r?\n?", doc):
         if ours.count("<a href=") > oracle.count("<a href="):
             return "autolink-domain-backslash"
-    if re.search(r"_[^\s_]+_|~~", doc) and _symbol_adjacent_to_flanking(doc):
+    if re.search(r"_[^\s_]+_|~~|~[^~\s]+~", doc) and _symbol_adjacent_to_flanking(doc):
         markup = lambda html: (
             html.count("<em>") + html.count("<strong>") + html.count("<del>")
         )
@@ -724,7 +724,7 @@ def classify_gfm(doc, ours, oracle):
     if re.fullmatch(r"~~[^\r\n~]+~[^\r\n~]*~~\r?\n?", doc):
         if "<del>" in ours and "<del>" not in oracle:
             return "strikethrough-mismatched-run"
-    if re.fullmatch(r"[^<&|@]*", doc):
+    if re.fullmatch(r"[^<@]*", doc):
         if "~" in doc and ("*" in doc or "_" in doc):
             ours_markup = ours.count("<em>") + ours.count("<strong>")
             oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
