@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RENDER = ROOT / "zig-out" / "bin" / "markdown-render"
@@ -203,6 +204,33 @@ KNOWN_DIVERGENCES = [
         "oracle": "<p>x <code>|</code> y</p>\n<table>\n<thead>\n<tr>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead>\n</table>\n",
         "source": "GFM 0.29-gfm §4.10 Tables (extension) with CommonMark 0.31.2 §6.8 Code spans",
         "reason": "cmark-gfm unescapes \\| in the paragraph prefix before a table header; §4.10 only defines escaped pipes inside table cells",
+    },
+    {
+        "name": "strikethrough-symbol-flanking",
+        "mode": "gfm",
+        "input": "~~€~~d\n",
+        "ours": "<p>~~€~~d</p>\n",
+        "oracle": "<p><del>€</del>d</p>\n",
+        "source": "GFM 0.29-gfm §6.5 Strikethrough (extension) with CommonMark 0.31.2 §6.2 Emphasis and strong emphasis",
+        "reason": "CommonMark 0.31.2 counts Unicode symbols as punctuation for flanking; cmark-gfm's 0.29 base does not",
+    },
+    {
+        "name": "strikethrough-mismatched-run",
+        "mode": "gfm",
+        "input": "~~|~d~~\n",
+        "ours": "<p><del>|~d</del></p>\n",
+        "oracle": "<p>~~|~d~~</p>\n",
+        "source": "GFM 0.29-gfm §6.5 Strikethrough (extension)",
+        "reason": "strikethrough requires a matching pair of tildes; cmark-gfm lets a single ~ use up the opener",
+    },
+    {
+        "name": "autolink-domain-backslash",
+        "mode": "gfm",
+        "input": "http://a\\_b\n",
+        "ours": "<p><a href=\"http://a%5C_b\">http://a\\_b</a></p>\n",
+        "oracle": "<p>http://a_b</p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension) with CommonMark 0.31.2 §6.8 Autolinks",
+        "reason": "the domain ends at the backslash; cmark-gfm counts the following underscore as part of the domain",
     },
     {
         "name": "header-only-table-loose-list",
@@ -645,11 +673,13 @@ def is_loose_list_after_hr(doc, ours, oracle):
 
 def classify_gfm(doc, ours, oracle):
     """Named cmark-gfm divergences only, matched against the whole shrunk input."""
+    lines = r"(?:\r\n|\r|\n)"
     if re.fullmatch(
-        r"[^\r\n]*\\\|[^\r\n]*\r?\n[^\r\n]*\|[^\r\n]*\r?\n[|\-: \t]*-[|\-: \t]*\r?\n?",
+        r"[^\r\n]*\\\|[^\r\n]*" + lines + r"[^\r\n]*\|[^\r\n]*" + lines
+        + r"[|\-: \t]*-[|\-: \t]*" + lines + r"?",
         doc,
     ):
-        if "<table>" in ours and "<table>" in oracle and ours.count("\\|") > oracle.count("\\|"):
+        if "<table>" in ours and "<table>" in oracle and ours.count("\\") > oracle.count("\\"):
             return "table-prefix-unescaped-pipe"
     if re.fullmatch(
         r"(?:"
@@ -671,13 +701,24 @@ def classify_gfm(doc, ours, oracle):
             return "www-empty-domain"
     if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
         return "domain-leading-hyphen"
-    if re.fullmatch(r"[^<&\[\]|@]*", doc):
+    if re.fullmatch(r"https?://[A-Za-z0-9.-]*\\_[^\s\r\n]*\r?\n?", doc):
+        if ours.count("<a href=") > oracle.count("<a href="):
+            return "autolink-domain-backslash"
+    symbol_match = re.fullmatch(r"~~([^\r\n~]+)~~([^\r\n])\r?\n?", doc)
+    if symbol_match is not None:
+        symbol = symbol_match.group(1)
+        if all(unicodedata.category(ch).startswith("S") for ch in symbol):
+            if "<del>" not in ours and "<del>" in oracle:
+                return "strikethrough-symbol-flanking"
+    if re.fullmatch(r"~~[^\r\n~]+~[^\r\n~]*~~\r?\n?", doc):
+        if "<del>" in ours and "<del>" not in oracle:
+            return "strikethrough-mismatched-run"
+    if re.fullmatch(r"[^<&|@\]]*", doc):
         if "~" in doc and ("*" in doc or "_" in doc):
             ours_markup = ours.count("<em>") + ours.count("<strong>")
             oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
-            if ours_markup > oracle_markup:
+            if ours_markup != oracle_markup:
                 return "strikethrough-breaks-emphasis"
-    lines = r"(?:\r\n|\r|\n)"
     if re.fullmatch(r"(?:[^\r\n]*(?:\r\n|\r|\n))*\[[^\]\r\n]*\]:[^\r\n]*"
                     + lines + r"[^\r\n]+" + lines + r"[^\r\n]+" + lines + r"?", doc):
         if "<table>" in ours and "<table>" in oracle:
@@ -695,10 +736,18 @@ def classify_gfm(doc, ours, oracle):
     if re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9._-]*@[A-Za-z0-9._-]*\n?", doc):
         if ours != oracle:
             return "email-multiple-at"
-    if _whole(doc, r"[^\n]+\n[|\-: \t]*-[|\-: \t]*\n[^\n]+\n[|\-: \t]*-[|\-: \t]*\n?"):
+    if re.fullmatch(
+        r"[^\r\n]+" + lines + r"[|\-: \t]*-[|\-: \t]*" + lines
+        + r"[^\r\n]+" + lines + r"[|\-: \t]*-[|\-: \t]*" + lines + r"?",
+        doc,
+    ):
         if "<table>" in ours and "<table>" not in oracle:
             return "table-after-failed-delimiter"
-    if re.fullmatch(r"[^\r\n]+\r?\n[|\-: \t]*-[|\-: \t]*\r?\n[|\-: \t]*-[|\-: \t]*\r?\n?", doc):
+    if re.fullmatch(
+        r"[^\r\n]+" + lines + r"[|\-: \t]*-[|\-: \t]*" + lines
+        + r"[|\-: \t]*-[|\-: \t]*" + lines + r"?",
+        doc,
+    ):
         if "<table>" in ours and "<table>" not in oracle:
             return "table-after-failed-delimiter"
     if is_loose_list_after_hr(doc, ours, oracle):
@@ -793,25 +842,21 @@ def commonmark_js(doc):
     global _CMARK_JS_STATE
     if _CMARK_JS_STATE is None:
         if shutil.which("node") is None:
-            _CMARK_JS_STATE = False
-        else:
-            try:
-                if not COMMONMARK_JS.exists():
-                    import hashlib
-                    import urllib.request
+            raise SystemExit("commonmark.js requires node on PATH; enter the dev shell (direnv) first")
+        try:
+            if not COMMONMARK_JS.exists():
+                import hashlib
+                import urllib.request
 
-                    COMMONMARK_JS.parent.mkdir(parents=True, exist_ok=True)
-                    with urllib.request.urlopen(COMMONMARK_JS_URL, timeout=60) as response:
-                        data = response.read()
-                    if hashlib.sha256(data).hexdigest() != COMMONMARK_JS_SHA256:
-                        raise ValueError("commonmark.js digest mismatch")
-                    COMMONMARK_JS.write_bytes(data)
-                _CMARK_JS_STATE = True
-            except Exception as error:
-                print(f"commonmark.js unavailable ({error}); continuing without tiebreaker")
-                _CMARK_JS_STATE = False
-    if not _CMARK_JS_STATE:
-        return None
+                COMMONMARK_JS.parent.mkdir(parents=True, exist_ok=True)
+                with urllib.request.urlopen(COMMONMARK_JS_URL, timeout=60) as response:
+                    data = response.read()
+                if hashlib.sha256(data).hexdigest() != COMMONMARK_JS_SHA256:
+                    raise ValueError("commonmark.js digest mismatch")
+                COMMONMARK_JS.write_bytes(data)
+            _CMARK_JS_STATE = True
+        except Exception as error:
+            raise SystemExit(f"commonmark.js unavailable: {error}")
     if doc in _CMARK_JS_CACHE:
         return _CMARK_JS_CACHE[doc]
     script = (
@@ -932,6 +977,8 @@ def main():
     for binary in ("cmark", "cmark-gfm"):
         if shutil.which(binary) is None:
             sys.exit(f"{binary} is not on PATH; enter the dev shell (direnv) first")
+    if commonmark_js("") is None:
+        sys.exit("commonmark.js failed to load")
 
     if verify_self_tests() != 0:
         sys.exit(1)

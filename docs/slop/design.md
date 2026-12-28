@@ -214,7 +214,15 @@ strings. That also keeps the block tree in memory. Measure it before a release.
   - refdef-before-table: CommonMark §4.7 consumes a reference definition before
     a table; cmark-gfm leaves the line as a paragraph.
   - strikethrough-breaks-emphasis: CommonMark §6.2 and GFM §6.5; strikethrough
-    is additive, and cmark-gfm drops `_` emphasis.
+    is additive, and cmark-gfm changes emphasis around tildes, dropping `_`
+    emphasis or adding emphasis where we keep literal text.
+  - strikethrough-symbol-flanking: GFM §6.5 with CommonMark 0.31.2 §6.2;
+    CommonMark 0.31.2 counts Unicode symbols as punctuation for flanking,
+    where cmark-gfm's 0.29 base does not.
+  - strikethrough-mismatched-run: GFM §6.5 needs a matching pair of `~~`;
+    cmark-gfm lets a single `~` use up the opener.
+  - autolink-domain-backslash: GFM §6.9 ends the domain at a backslash;
+    cmark-gfm counts the following underscore as part of the domain.
   - domain-leading-hyphen: GFM §6.9 allows hyphens in a domain segment with no
     position rule; cmark-gfm rejects a leading hyphen.
   - loose-list-after-thematic-break: CommonMark §5.3 makes a list loose when a
