@@ -23,6 +23,7 @@ Exit status is 1 on any unexpected mismatch, crash, or stale named case.
 """
 
 import argparse
+import atexit
 import ctypes
 import pathlib
 import random
@@ -427,8 +428,52 @@ def run_render(inputs, plain):
     return [bytes.fromhex(line).decode("utf-8", "surrogateescape") for line in lines]
 
 
+_RENDER_CLIENTS = {}
+
+
+def _render_client(plain):
+    client = _RENDER_CLIENTS.get(plain)
+    if client is not None and client.poll() is None:
+        return client
+    args = [str(RENDER)] + (["--plain"] if plain else []) + ["--interactive"]
+    client = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    _RENDER_CLIENTS[plain] = client
+    return client
+
+
 def render_one(doc, plain):
-    return run_render([doc], plain)[0]
+    client = _render_client(plain)
+    line = (doc.encode("utf-8").hex() + "\n").encode("ascii")
+    try:
+        client.stdin.write(line)
+        client.stdin.flush()
+        out = client.stdout.readline()
+    except BrokenPipeError:
+        out = b""
+    if not out:
+        stderr = client.stderr.read().decode(errors="replace")
+        client.wait()
+        _RENDER_CLIENTS.pop(plain, None)
+        raise RenderError("markdown-render failed", stderr)
+    return bytes.fromhex(out.decode("ascii").strip()).decode("utf-8", "surrogateescape")
+
+
+def _close_render_clients():
+    for client in list(_RENDER_CLIENTS.values()):
+        try:
+            client.stdin.close()
+            client.terminate()
+            client.wait(timeout=2)
+        except Exception:
+            pass
+    _RENDER_CLIENTS.clear()
+
+atexit.register(_close_render_clients)
 
 
 def render_crashes(doc, plain):
