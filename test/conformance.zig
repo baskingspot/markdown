@@ -362,7 +362,7 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
             return case;
         },
         .gfm_all => {
-            var case: RenderCase = .{ .extensions = .full };
+            var case: RenderCase = .{ .extensions = markdown.gfm };
             if (mem.eql(u8, example.label, "tagfilter")) {
                 case.html = .{ .raw_html = .filter, .urls = .any };
             }
@@ -370,7 +370,7 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
         },
         .extensions => {
             if (!extensionSectionIncluded(example.section)) return null;
-            var case: RenderCase = .{ .extensions = .full, .normalize_inputs = true };
+            var case: RenderCase = .{ .extensions = markdown.gfm, .normalize_inputs = true };
             if (mem.eql(u8, example.section, "HTML tag filter")) {
                 case.html = .{ .raw_html = .filter, .urls = .any };
             }
@@ -378,7 +378,7 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
             if (mem.eql(u8, expected, "<IGNORE>")) case.ignore_expected = true;
             return case;
         },
-        .extra => return .{ .extensions = .full },
+        .extra => return .{ .extensions = markdown.gfm },
     }
 }
 

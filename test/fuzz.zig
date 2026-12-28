@@ -80,6 +80,20 @@ test "document properties hold on the seed corpus" {
         ";|2\n-:|\n|\n",
         "a  \t\nb\na\t  \nb\nfoo\n-\t\n",
         "+ [X]\t\n\n+ \n",
+        "Let $x$ and $y$ be integers such that\n$$x=y + 2$$",
+        "This is not math: 2000$.\nAnd neither is this $ 4 $.\nOr this $4\n$.",
+        "$$a\n\\text{Hello $x^2$}\n$$",
+        "$1$2$3\n\n$1$2$3$\n\n$1{$2$}3$",
+        "$a%$ ignored\n+b$\n\n$a%$\n\n$$a%$$ ignored\n+b$$\n\n$$a%$$",
+        "$b<a>c$ $\\text{\\$}$ $a\\\\%$\nb$ $a\\%{b$c$}$",
+        "$$a $ b$$ $$$$ $$x$ $x$$x$ $a$$b$ $\\$ $\\\\$",
+        "refs: [^a] [^A] [^b] [^c] [^nope] [^a b] ![^a] [a[^b]](url)\n\n" ++
+            "[^a]: first\n[^A]: duplicate\n\n" ++
+            "para\n[^b]: one\ntwo\n\n[^c]: /url \"title\"\n\n[^a b]: link ref\n",
+        "> [^q]: quote def\n>\n> [^q] body\n\n- [^l]: list def\n  more\n\n[^l] [^q]\n",
+        "[^x]:\n        code\n\n    para\n\n[^x]\n",
+        "[^unused]: unused\n\n[^bad\n\n\\[^a]\n\n[^a]: def\n",
+        "$$\n\\text{Hello $x^2$}\n$$\n$\\text{Hello $x$ there!}$\n",
     } });
 }
 
@@ -267,6 +281,8 @@ const Frame = struct {
     element: markdown.Event.Element,
     /// The smallest start offset the next child may have.
     last_end: u32,
+    /// Whether a math element has already emitted its single `.math` event.
+    math_seen: bool = false,
 };
 
 const TableState = struct {
@@ -299,6 +315,12 @@ fn cloneElement(arena: mem.Allocator, element: markdown.Event.Element) !markdown
             .destination = try arena.dupe(u8, image.destination),
             .title = if (image.title) |title| try arena.dupe(u8, title) else null,
         } },
+        .footnote_definition => |note| .{ .footnote_definition = .{
+            .label = try arena.dupe(u8, note.label),
+        } },
+        .footnote_reference => |note| .{ .footnote_reference = .{
+            .label = try arena.dupe(u8, note.label),
+        } },
         inline else => |payload, tag| @unionInit(markdown.Event.Element, @tagName(tag), payload),
     };
 }
@@ -311,6 +333,7 @@ fn cloneEvent(arena: mem.Allocator, event: markdown.Event) !markdown.Event {
         .exit => |element| .{ .exit = try cloneElement(arena, element) },
         .text => |bytes| .{ .text = try arena.dupe(u8, bytes) },
         .html => |bytes| .{ .html = try arena.dupe(u8, bytes) },
+        .math => |bytes| .{ .math = try arena.dupe(u8, bytes) },
         .soft_break => .soft_break,
         .hard_break => .hard_break,
         .thematic_break => .thematic_break,
@@ -356,8 +379,8 @@ fn checkStream(
 
         // Only the events an element allows inside it.
         if (frames.items.len > 0) {
-            const parent = frames.items[frames.items.len - 1].element;
-            switch (parent) {
+            const parent_frame = &frames.items[frames.items.len - 1];
+            switch (parent_frame.element) {
                 .code_span => switch (event.data) {
                     .text => {},
                     .exit => |element| {
@@ -375,14 +398,62 @@ fn checkStream(
                     },
                     else => return error.NonHtmlInHtml,
                 },
+                .inline_math, .display_math => switch (event.data) {
+                    .math => |bytes| {
+                        if (parent_frame.math_seen) return error.MultipleMathContent;
+                        if (bytes.len == 0) return error.EmptyMath;
+                        parent_frame.math_seen = true;
+                    },
+                    .exit => |element| {
+                        const tag = std.meta.activeTag(element);
+                        if (tag != .inline_math and tag != .display_math) {
+                            return error.NestedInMath;
+                        }
+                        if (!parent_frame.math_seen) return error.MissingMathContent;
+                    },
+                    else => return error.NonMathInMath,
+                },
+                .footnote_reference => switch (event.data) {
+                    .exit => |element| {
+                        if (std.meta.activeTag(element) != .footnote_reference) {
+                            return error.NestedInFootnoteReference;
+                        }
+                    },
+                    else => return error.ContentInFootnoteReference,
+                },
+                .footnote_definition => switch (event.data) {
+                    .enter => |element| if (!isBlockElement(element)) {
+                        return error.InlineInFootnoteDefinition;
+                    },
+                    .thematic_break => {},
+                    .exit => |element| {
+                        if (std.meta.activeTag(element) != .footnote_definition) {
+                            return error.NestedInFootnoteDefinition;
+                        }
+                    },
+                    else => return error.InlineInFootnoteDefinition,
+                },
                 else => {},
             }
         }
 
-        // NUL never reaches a consumer, text or HTML.
+        // No zero-length span may carry content; that makes span.slice(source)
+        // disagree with what the event says.
+        switch (event.data) {
+            .text, .html, .math => |bytes| if (bytes.len > 0 and event.span.len() == 0) {
+                std.debug.print("empty span event: span={d}..{d} data={f}\n", .{
+                    event.span.start, event.span.end, std.zig.fmtString(bytes),
+                });
+                return error.EmptySpanWithContent;
+            },
+            else => {},
+        }
+
+        // NUL never reaches a consumer, text, HTML, or math.
         switch (event.data) {
             .text => |bytes| if (mem.findScalar(u8, bytes, 0) != null) return error.NulInText,
             .html => |bytes| if (mem.findScalar(u8, bytes, 0) != null) return error.NulInHtmlEvent,
+            .math => |bytes| if (mem.findScalar(u8, bytes, 0) != null) return error.NulInMath,
             else => {},
         }
 
@@ -395,7 +466,7 @@ fn checkStream(
                 if (event.span.start < parent_level_last_end.*) return error.OverlappingSiblings;
                 parent_level_last_end.* = event.span.end;
 
-                try checkEnter(element, frames.items, &table, event.span);
+                try checkEnter(element, frames.items, &table, event.span, source);
                 try frames.append(gpa, .{
                     .enter = event,
                     .element = element,
@@ -430,14 +501,56 @@ fn checkStream(
     if (table != null) return error.TableOutsideEvents;
 }
 
+fn isBlockElement(element: markdown.Event.Element) bool {
+    return switch (element) {
+        .paragraph,
+        .heading,
+        .code_block,
+        .html_block,
+        .block_quote,
+        .list,
+        .table,
+        .footnote_definition,
+        => true,
+        else => false,
+    };
+}
+
+fn checkFootnoteLabel(label: []const u8) !void {
+    if (label.len == 0) return error.EmptyFootnoteLabel;
+    for (label) |c| {
+        if (std.ascii.isWhitespace(c) or c == '[' or c == ']') {
+            return error.BadFootnoteLabel;
+        }
+    }
+}
+
 fn checkEnter(
     element: markdown.Event.Element,
     open: []const Frame,
     table: *?TableState,
     span: markdown.Event.Span,
+    source: []const u8,
 ) !void {
-    _ = span;
     switch (element) {
+        .footnote_definition => |note| {
+            try checkFootnoteLabel(note.label);
+            if (span.end > source.len or span.start >= span.end) return error.BadFootnoteSpan;
+            if (!mem.startsWith(u8, span.slice(source), "[^")) return error.BadFootnoteSpan;
+        },
+        .footnote_reference => |note| {
+            try checkFootnoteLabel(note.label);
+            const slice = span.slice(source);
+            if (!mem.startsWith(u8, slice, "[^") or !mem.endsWith(u8, slice, "]")) {
+                return error.BadFootnoteReferenceSpan;
+            }
+        },
+        .inline_math => {
+            if (span.slice(source)[0] != '$') return error.BadMathSpan;
+        },
+        .display_math => {
+            if (!mem.startsWith(u8, span.slice(source), "$$")) return error.BadMathSpan;
+        },
         .paragraph => |spacing| if (spacing == .tight) {
             if (open.len < 2) return error.TightParagraphOutsideItem;
             if (open[open.len - 1].element != .list_item) return error.TightParagraphNotInItem;

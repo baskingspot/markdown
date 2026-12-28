@@ -37,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    var options: markdown.Parser.Options = .{ .extensions = .full };
+    var options: markdown.Parser.Options = .{ .extensions = markdown.gfm };
     var interactive = false;
     for (args[1..]) |arg| {
         if (mem.eql(u8, arg, "--plain")) {
