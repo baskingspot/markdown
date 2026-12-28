@@ -175,6 +175,36 @@ test "#1 code block trailing newlines have spans that slice the source newline" 
     });
 }
 
+test "#1 a synthesized EOF newline has an empty span at source end" {
+    const gpa = testing.allocator;
+    const Case = struct {
+        source: []const u8,
+        data: std.meta.Tag(markdown.Event.Data),
+    };
+    const cases = [_]Case{
+        .{ .source = "    code", .data = .text },
+        .{ .source = "<p>x</p>", .data = .html },
+    };
+    for (cases) |case| {
+        var parsed = try parse(gpa, case.source, .{});
+        defer parsed.deinit();
+        var found = false;
+        for (parsed.events) |event| {
+            if (std.meta.activeTag(event.data) != case.data) continue;
+            const bytes = switch (event.data) {
+                .text => |bytes| bytes,
+                .html => |bytes| bytes,
+                else => unreachable,
+            };
+            if (!mem.eql(u8, bytes, "\n")) continue;
+            found = true;
+            try testing.expectEqual(markdown.Event.Span.init(8, 8), event.span);
+            try testing.expectEqual(@as(u32, 0), event.span.len());
+        }
+        try testing.expect(found);
+    }
+}
+
 test "#1 html block span contains its trailing newline event" {
     const gpa = testing.allocator;
     const source = "<p>x</p>\n\n";
@@ -953,6 +983,34 @@ test "extensions: math and footnotes do not change unrelated GFM parsing" {
     const extended = try renderHtml(gpa, source, .full);
     defer gpa.free(extended);
     try testing.expectEqualStrings(plain, extended);
+}
+
+test "gfm: underscores in the last two domain segments stay literal" {
+    const gpa = testing.allocator;
+    const Case = struct { source: []const u8, expected: []const u8 };
+    const cases = [_]Case{
+        .{
+            .source = "http://_.a.\n",
+            .expected = "<p>http://_.a.</p>\n",
+        },
+        .{
+            .source = "http://a_.c.\n",
+            .expected = "<p>http://a_.c.</p>\n",
+        },
+        .{
+            .source = "http://_..b\n",
+            .expected = "<p><a href=\"http://_..b\">http://_..b</a></p>\n",
+        },
+        .{
+            .source = "www._xxx.yyy.zzz\n",
+            .expected = "<p><a href=\"http://www._xxx.yyy.zzz\">www._xxx.yyy.zzz</a></p>\n",
+        },
+    };
+    for (cases) |case| {
+        const html = try renderHtml(gpa, case.source, markdown.gfm);
+        defer gpa.free(html);
+        try testing.expectEqualStrings(case.expected, html);
+    }
 }
 
 test "gfm: autolink spans stay exact after decoded NUL and entity runs" {

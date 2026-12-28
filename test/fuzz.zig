@@ -441,14 +441,18 @@ fn checkStream(
             }
         }
 
-        // No zero-length span may carry content; that makes span.slice(source)
-        // disagree with what the event says.
+        // No zero-length span may carry content, except a synthesized newline
+        // at EOF for a code or HTML block with no final line ending.
         switch (event.data) {
             .text, .html, .math => |bytes| if (bytes.len > 0 and event.span.len() == 0) {
-                std.debug.print("empty span event: span={d}..{d} data={f}\n", .{
-                    event.span.start, event.span.end, std.zig.fmtString(bytes),
-                });
-                return error.EmptySpanWithContent;
+                const eof_newline = bytes.len == 1 and bytes[0] == '\n' and
+                    event.span.start == source_len and event.span.end == source_len;
+                if (!eof_newline) {
+                    std.debug.print("empty span event: span={d}..{d} data={f}\n", .{
+                        event.span.start, event.span.end, std.zig.fmtString(bytes),
+                    });
+                    return error.EmptySpanWithContent;
+                }
             },
             else => {},
         }
