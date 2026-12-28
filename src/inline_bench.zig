@@ -94,7 +94,6 @@ fn parse(b: *testingx.B, source: []const u8) !void {
             .full,
             &expanded,
             math.maxInt(u64),
-            false,
         );
         defer gpa.free(events);
         b.keepAlive(events.len);
