@@ -31,6 +31,7 @@ extensions: EnumSet(Extension),
 pending: ArrayList(Step),
 inline_events: ?[]const Event,
 inline_index: usize,
+inline_lists: inline_parser.Scratch,
 line_buffer: ArrayList(u8),
 offset_buffer: ArrayList(u32),
 reference_expansion: u64,
@@ -73,8 +74,10 @@ const Step = union(enum) {
 pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitError!Parser {
     var arena: ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
-    const tree = try block.parse(arena.allocator(), gpa, source, parser_options.extensions);
+    var tree = try block.parse(arena.allocator(), gpa, source, parser_options.extensions);
+    errdefer tree.deinit(gpa);
     var pending: ArrayList(Step) = .empty;
+    errdefer pending.deinit(gpa);
     if (tree.node(.root).first_child != .none) {
         try pending.append(gpa, .{ .enter = tree.node(.root).first_child });
     }
@@ -87,6 +90,7 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
         .pending = pending,
         .inline_events = null,
         .inline_index = 0,
+        .inline_lists = .{},
         .line_buffer = .empty,
         .offset_buffer = .empty,
         .reference_expansion = 0,
@@ -96,6 +100,7 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
 
 pub fn deinit(self: *Parser) void {
     if (self.inline_events) |events| self.gpa.free(events);
+    self.inline_lists.deinit(self.gpa);
     self.pending.deinit(self.gpa);
     self.tree.deinit(self.gpa);
     self.line_buffer.deinit(self.gpa);
@@ -197,6 +202,7 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
         &self.scratch,
         self.arena.allocator(),
         self.gpa,
+        &self.inline_lists,
         content,
         &self.tree.references,
         self.extensions,

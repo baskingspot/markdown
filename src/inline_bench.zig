@@ -76,6 +76,8 @@ fn parse(b: *testingx.B, source: []const u8) !void {
     defer scratch.deinit();
     var strings: ArenaAllocator = .init(gpa);
     defer strings.deinit();
+    var lists: inline_pass.Scratch = .{};
+    defer lists.deinit(gpa);
     b.setBytes(@intCast(content.slice().len));
     b.reportAllocs();
     b.resetTimer();
@@ -86,6 +88,7 @@ fn parse(b: *testingx.B, source: []const u8) !void {
             &scratch,
             strings.allocator(),
             gpa,
+            &lists,
             b.blackBox(content),
             &tree.references,
             .full,

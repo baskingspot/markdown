@@ -239,3 +239,23 @@ test "children skips over descendants, and a subtree's events stop at its end" {
     try testing.expectEqual(.thematic_break, std.meta.activeTag(leaf.next().?.data));
     try testing.expectEqual(null, leaf.next());
 }
+
+test "allocation failures release every document allocation" {
+    const source =
+        "# heading\n\n" ++
+        "> quote\n>\n" ++
+        "> - [x] task **strong** *em* ~~del~~ `code` [link](url \"title\") ![img](src)\n\n" ++
+        "- item\n\n" ++
+        "```zig\nfn f() {}\n```\n\n" ++
+        "    indented\n\n" ++
+        "<div>\nraw\n</div>\n\n" ++
+        "| a | b |\n| - | :-: |\n| x | y |\n\n" ++
+        "[a]: /u \"t\"\n\n" ++
+        "[a] www.example.com a@b.c &amp; <span>x</span>\n";
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(gpa: Allocator, input: []const u8) !void {
+            var document: Document = try .init(gpa, input, .{});
+            defer document.deinit();
+        }
+    }.run, .{source});
+}

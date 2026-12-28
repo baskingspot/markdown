@@ -108,11 +108,13 @@ pub const Tree = struct {
     source: []const u8,
     nodes: []Node,
     lines: []Line,
+    nodes_allocation: []Node,
+    lines_allocation: []Line,
     references: std.StringHashMapUnmanaged(Reference),
 
     pub fn deinit(self: *Tree, gpa: Allocator) void {
-        if (self.nodes.len != 0) gpa.free(self.nodes);
-        if (self.lines.len != 0) gpa.free(self.lines);
+        if (self.nodes_allocation.len != 0) gpa.free(self.nodes_allocation);
+        if (self.lines_allocation.len != 0) gpa.free(self.lines_allocation);
         self.* = undefined;
     }
 
@@ -1269,6 +1271,8 @@ pub fn parse(
     parser.lines.shrinkAndFree(gpa, parser.lines.items.len);
     const nodes = parser.nodes.items;
     const lines = parser.lines.items;
+    const nodes_allocation = parser.nodes.allocatedSlice();
+    const lines_allocation = parser.lines.allocatedSlice();
     parser.nodes = .empty;
     parser.lines = .empty;
     const references = parser.references;
@@ -1277,6 +1281,8 @@ pub fn parse(
         .source = source,
         .nodes = nodes,
         .lines = lines,
+        .nodes_allocation = nodes_allocation,
+        .lines_allocation = lines_allocation,
         .references = references,
     };
 }
@@ -1483,8 +1489,9 @@ fn splitRow(arena: Allocator, bytes: []const u8) Allocator.Error!?[]CellRange {
         try appendCellRange(arena, &cells, bytes, start, @intCast(content_end));
     }
     if (cells.items.len == 0) return null;
+    const result = try cells.toOwnedSlice(arena);
     owned = true;
-    return @as(?[]CellRange, try cells.toOwnedSlice(arena));
+    return result;
 }
 
 fn appendCellRange(
@@ -1503,6 +1510,9 @@ fn appendCellRange(
 }
 
 fn delimiterAlignments(arena: Allocator, line: []const u8) Allocator.Error!?[]Event.Alignment {
+    for (line) |c| {
+        if (c != '|' and c != '-' and c != ':' and c != ' ' and c != '\t') return null;
+    }
     const ranges = try splitRow(arena, line) orelse return null;
     defer arena.free(ranges);
     const alignments = try arena.alloc(Event.Alignment, ranges.len);

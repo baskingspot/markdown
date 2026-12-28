@@ -35,6 +35,13 @@ const Node = struct {
 
 const Role = enum(u2) { ordinary, decoded, delimiter, bracket };
 
+const static_text_tag: u30 = 0x3fffff00;
+const static_bytes = blk: {
+    var bytes: [256]u8 = undefined;
+    for (&bytes, 0..) |*byte, index| byte.* = @intCast(index);
+    break :blk bytes;
+};
+
 const Text = packed struct(u32) {
     index: u30,
     role: Role,
@@ -97,6 +104,34 @@ const Bracket = struct {
 
 const HtmlSkip = enum { comment, cdata, declaration, processing_instruction };
 
+pub const Scratch = struct {
+    nodes: ArrayList(Node) = .empty,
+    delimiters: ArrayList(Delimiter) = .empty,
+    brackets: ArrayList(Bracket) = .empty,
+    failed_backticks: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    strings: ArrayList([]const u8) = .empty,
+    links: ArrayList(Event.Link) = .empty,
+
+    pub fn deinit(self: *Scratch, gpa: Allocator) void {
+        self.nodes.deinit(gpa);
+        self.delimiters.deinit(gpa);
+        self.brackets.deinit(gpa);
+        self.failed_backticks.deinit(gpa);
+        self.strings.deinit(gpa);
+        self.links.deinit(gpa);
+        self.* = undefined;
+    }
+
+    fn clear(self: *Scratch) void {
+        self.nodes.clearRetainingCapacity();
+        self.delimiters.clearRetainingCapacity();
+        self.brackets.clearRetainingCapacity();
+        self.failed_backticks.clearRetainingCapacity();
+        self.strings.clearRetainingCapacity();
+        self.links.clearRetainingCapacity();
+    }
+};
+
 const Parser = struct {
     arena: Allocator,
     scratch: Allocator,
@@ -108,15 +143,15 @@ const Parser = struct {
     expanded: *u64,
     expansion_limit: u64,
     table_cell: bool,
-    nodes: ArrayList(Node) = .empty,
-    strings: ArrayList([]const u8) = .empty,
-    links: ArrayList(Event.Link) = .empty,
-    delimiters: ArrayList(Delimiter) = .empty,
-    brackets: ArrayList(Bracket) = .empty,
+    nodes: *ArrayList(Node),
+    strings: *ArrayList([]const u8),
+    links: *ArrayList(Event.Link),
+    delimiters: *ArrayList(Delimiter),
+    brackets: *ArrayList(Bracket),
     last_delimiter: u32 = none,
     last_bracket: u32 = none,
     no_link_openers: bool = true,
-    failed_backticks: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    failed_backticks: *std.AutoHashMapUnmanaged(u32, u32),
     backticks_scanned: bool = false,
     html_skip: EnumSet(HtmlSkip) = .empty,
 
@@ -147,7 +182,7 @@ const Parser = struct {
         const node_value = self.node(index);
         return switch (node_value.data) {
             .text => |text| if (text.role == .decoded)
-                self.strings.items[text.index]
+                self.decodedBytes(text)
             else
                 self.content.bytes[node_value.start..node_value.end],
             else => unreachable,
@@ -158,11 +193,18 @@ const Parser = struct {
         const node_value = self.node(index);
         return switch (node_value.data) {
             .html => |text| if (text.role == .decoded)
-                self.strings.items[text.index]
+                self.decodedBytes(text)
             else
                 self.content.bytes[node_value.start..node_value.end],
             else => unreachable,
         };
+    }
+
+    fn decodedBytes(self: *Parser, text: Text) []const u8 {
+        if (text.index & static_text_tag == static_text_tag) {
+            return static_bytes[text.index & 0xff ..][0..1];
+        }
+        return self.strings.items[text.index];
     }
 
     fn elementValue(self: *Parser, index: u32) Event.Element {
@@ -202,14 +244,22 @@ const Parser = struct {
             .root => .root,
             .text => .{ .text = .{ .index = 0, .role = .ordinary } },
             .decoded_text => |bytes| .{ .text = .{
-                .index = @intCast(try self.addString(bytes)),
+                .index = if (bytes.len == 1 and bytes[0] < 0x80)
+                    static_text_tag | bytes[0]
+                else
+                    @intCast(try self.addString(bytes)),
                 .role = .decoded,
             } },
             .html => |bytes| blk: {
                 const source = self.content.bytes[start..end];
                 const source_backed = bytes.ptr == source.ptr and bytes.len == source.len;
                 break :blk .{ .html = .{
-                    .index = if (source_backed) 0 else @intCast(try self.addString(bytes)),
+                    .index = if (source_backed)
+                        0
+                    else if (bytes.len == 1 and bytes[0] < 0x80)
+                        static_text_tag | bytes[0]
+                    else
+                        @intCast(try self.addString(bytes)),
                     .role = if (source_backed) .ordinary else .decoded,
                 } };
             },
@@ -229,12 +279,6 @@ const Parser = struct {
     }
 
     fn parse(self: *Parser) Allocator.Error![]Event {
-        defer self.nodes.deinit(self.gpa);
-        defer self.strings.deinit(self.gpa);
-        defer self.links.deinit(self.gpa);
-        defer self.delimiters.deinit(self.gpa);
-        defer self.brackets.deinit(self.gpa);
-        defer self.failed_backticks.deinit(self.gpa);
         try self.nodes.append(self.gpa, .{
             .start = 0,
             .end = 0,
@@ -984,15 +1028,15 @@ const Parser = struct {
         }
         const raw = self.content.bytes[start..end];
         const destination = switch (kind) {
-            .www => try self.prefixed("http://", raw, true),
-            .email => try self.prefixed("mailto:", raw, true),
-            .url, .mailto, .xmpp => try link_scan.decode(self.arena, raw),
+            .www => try self.prefixed("http://", raw, false),
+            .email => try self.prefixed("mailto:", raw, false),
+            .url, .mailto, .xmpp => try link_scan.decodeEntities(self.arena, raw),
         };
         const link = try self.append(.{ .element = .{ .link = .{
             .destination = destination,
             .title = null,
         } } }, start, end, 0);
-        const label = try link_scan.decode(self.arena, raw);
+        const label = try link_scan.decodeEntities(self.arena, raw);
         _ = try self.append(.{ .decoded_text = label }, start, end, link);
         return end;
     }
@@ -1024,7 +1068,9 @@ const Parser = struct {
 
     fn trimTextEnd(self: *Parser, index: u32, count: u32) void {
         const text_node = self.node(index);
-        if (text_node.data.text.role == .decoded) {
+        if (text_node.data.text.role == .decoded and
+            text_node.data.text.index & static_text_tag != static_text_tag)
+        {
             const bytes = self.textBytes(index);
             self.strings.items[text_node.data.text.index] = bytes[0 .. bytes.len - count];
         }
@@ -1034,7 +1080,9 @@ const Parser = struct {
 
     fn trimTextStart(self: *Parser, index: u32, count: u32) void {
         const text_node = self.node(index);
-        if (text_node.data.text.role == .decoded) {
+        if (text_node.data.text.role == .decoded and
+            text_node.data.text.index & static_text_tag != static_text_tag)
+        {
             const bytes = self.textBytes(index);
             self.strings.items[text_node.data.text.index] = bytes[count..];
         }
@@ -1280,7 +1328,7 @@ const Parser = struct {
             const end = raw_start + @as(u32, @intCast(match_end));
             const label = text[match_start..match_end];
             const destination = if (relative.kind == .email)
-                try self.prefixed("mailto:", label, true)
+                try self.prefixed("mailto:", label, false)
             else
                 try link_scan.decode(self.arena, label);
             const link = try self.insertBefore(first, .{ .element = .{ .link = .{
@@ -1363,6 +1411,9 @@ const Parser = struct {
                     continue;
                 }
                 if (kind == .xmpp and c == '/' and !resource) {
+                    if (end + 1 >= text.len or
+                        (!ascii.isAlphanumeric(text[end + 1]) and
+                            text[end + 1] != '@' and text[end + 1] != '.')) break;
                     resource = true;
                     continue;
                 }
@@ -1446,6 +1497,7 @@ pub fn parse(
     scratch: *std.heap.ArenaAllocator,
     arena: Allocator,
     gpa: Allocator,
+    lists: *Scratch,
     content: block.Content,
     references: *const References,
     extensions: EnumSet(options.Extension),
@@ -1454,11 +1506,18 @@ pub fn parse(
     table_cell: bool,
 ) Allocator.Error![]Event {
     const bytes = mem.trimEnd(u8, content.slice(), " \t\n");
+    lists.clear();
     _ = scratch.reset(.retain_capacity);
     var parser: Parser = .{
         .arena = arena,
         .scratch = scratch.allocator(),
         .gpa = gpa,
+        .strings = &lists.strings,
+        .links = &lists.links,
+        .nodes = &lists.nodes,
+        .delimiters = &lists.delimiters,
+        .brackets = &lists.brackets,
+        .failed_backticks = &lists.failed_backticks,
         .content = content,
         .end = content.start + @as(u32, @intCast(bytes.len)),
         .references = references,
@@ -1682,12 +1741,15 @@ test "emphasis links code and references produce nested events" {
     };
     var references: References = .empty;
     var expanded: u64 = 0;
+    var lists: Scratch = .{};
+    defer lists.deinit(testing.allocator);
     var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
     defer scratch.deinit();
     const events = try parse(
         &scratch,
         arena.allocator(),
         testing.allocator,
+        &lists,
         content,
         &references,
         .full,
@@ -1721,12 +1783,15 @@ test "GFM autolinks and strikethrough" {
     };
     var references: References = .empty;
     var expanded: u64 = 0;
+    var lists: Scratch = .{};
+    defer lists.deinit(testing.allocator);
     var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
     defer scratch.deinit();
     const events = try parse(
         &scratch,
         arena.allocator(),
         testing.allocator,
+        &lists,
         content,
         &references,
         .full,
@@ -1735,12 +1800,12 @@ test "GFM autolinks and strikethrough" {
         false,
     );
     defer testing.allocator.free(events);
-    var links: u32 = 0;
+    var link_count: u32 = 0;
     var strikes: u32 = 0;
     for (events) |event| {
-        if (event.data == .enter and event.data.enter == .link) links += 1;
+        if (event.data == .enter and event.data.enter == .link) link_count += 1;
         if (event.data == .enter and event.data.enter == .strikethrough) strikes += 1;
     }
-    try testing.expectEqual(@as(u32, 2), links);
+    try testing.expectEqual(@as(u32, 2), link_count);
     try testing.expectEqual(@as(u32, 1), strikes);
 }
