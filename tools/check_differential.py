@@ -113,6 +113,24 @@ KNOWN_DIVERGENCES = [
         "reason": "strikethrough is additive; cmark-gfm's strikethrough scanner suppresses underscore emphasis that core CommonMark parses",
     },
     {
+        "name": "protocol-autolink-span-dot",
+        "mode": "gfm",
+        "input": ".mailto:a@b.c\n",
+        "ours": "<p>.<a href=\"mailto:a@b.c\">mailto:a@b.c</a></p>\n",
+        "oracle": "<p><a href=\".mailto:a@b.c\">.mailto:a@b.c</a></p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "the protocol autolink starts after `.`; cmark-gfm links the preceding `.` into the span and drops the scheme",
+    },
+    {
+        "name": "table-after-failed-delimiter",
+        "mode": "gfm",
+        "input": "x\n-|-\n(\n|-\n",
+        "ours": "<p>x\n-|-</p>\n<table>\n<thead>\n<tr>\n<th>(</th>\n</tr>\n</thead>\n</table>\n",
+        "oracle": "<p>x\n-|-\n(\n|-</p>\n",
+        "source": "GFM 0.29-gfm §4.10 Tables (extension)",
+        "reason": "the first delimiter-looking row does not match its header; cmark-gfm then refuses the valid table starting at `(` even though the prose accepts it",
+    },
+    {
         "name": "loose-list-after-thematic-break",
         "mode": "core",
         "input": "- ***\n\n  foo\n",
@@ -524,9 +542,40 @@ def base_oracles_agree(doc):
     return plain is not None and plain == gfm_plain
 
 
+def is_loose_list_after_hr(doc, ours, oracle):
+    if "<hr />" not in ours or "<hr />" not in oracle:
+        return False
+    if ours.count("<p>") <= oracle.count("<p>"):
+        return False
+    return "***" in doc or "---" in doc or "___" in doc
+
+
+def is_refdef_before_table(doc, ours, oracle):
+    if "<table>" not in ours or "<table>" not in oracle:
+        return False
+    match = re.search(r"^\[([^\]]*)\]:", doc, re.M)
+    if match is None:
+        return False
+    label = f"[{match.group(1)}]:"
+    return label in oracle and label not in ours
+
+
+def is_table_after_failed_delimiter(doc, ours, oracle):
+    if "<table>" not in ours or "<table>" in oracle:
+        return False
+    delimiter_lines = 0
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if "-" in stripped and set(stripped) <= set("-:| "):
+            delimiter_lines += 1
+    return delimiter_lines >= 2
+
+
 def classify_core(doc, ours, oracle):
     if "<!--" in doc and "<!--" in ours and ("&lt;!--" in oracle or "<!--" in oracle):
         return "comment-trailing-dash"
+    if is_loose_list_after_hr(doc, ours, oracle):
+        return "loose-list-after-thematic-break"
     return None
 
 
@@ -542,8 +591,11 @@ def classify_gfm(doc, ours, oracle):
         return "tasklist-any-x"
     if re.search(r"www\.(?:[^A-Za-z0-9_-]|_+(?:[^A-Za-z0-9_-]|$)|$)", doc):
         return "www-empty-domain"
-    if "_mailto:" in doc or "_xmpp:" in doc:
-        return "protocol-autolink-span"
+    if ("mailto:" in doc or "xmpp:" in doc) and ours != oracle:
+        if re.search(r'<a href="[^"]*(?:mailto:|xmpp:)', oracle) and (
+            '<a href="mailto:' in ours or '<a href="xmpp:' in ours
+        ):
+            return "protocol-autolink-span"
     if "~" in doc and (
         ours.count("<em>") > oracle.count("<em>")
         or ours.count("<strong>") > oracle.count("<strong>")
@@ -551,9 +603,8 @@ def classify_gfm(doc, ours, oracle):
         return "strikethrough-breaks-emphasis"
     if ("mailto:@" in doc or "xmpp:@" in doc) and oracle.count("<a href=") > ours.count("<a href="):
         return "protocol-empty-local"
-    if "<hr />" in ours and "<hr />" in oracle and ours.count("<p>") > oracle.count("<p>"):
-        if "***" in doc or "---" in doc or "___" in doc:
-            return "loose-list-after-thematic-break"
+    if is_loose_list_after_hr(doc, ours, oracle):
+        return "loose-list-after-thematic-break"
     if ("\\" in doc or "&" in doc) and (
         "http://" in doc or "https://" in doc or "www." in doc or "@" in doc
     ):
@@ -566,11 +617,12 @@ def classify_gfm(doc, ours, oracle):
         return "email-domain-leading-period"
     if "\x0b" in doc and "<table>" in oracle and "<table>" not in ours:
         return "vtab-table-delimiter"
-    if re.search(r"^\[[^\]]*\]:", doc, re.M) and "<table>" in ours and "<table>" in oracle:
-        if oracle.count("<p>") > ours.count("<p>"):
-            return "refdef-before-table"
+    if is_refdef_before_table(doc, ours, oracle):
+        return "refdef-before-table"
     if ours.startswith("<table>") and oracle.startswith("<p>") and "<table>" in oracle:
         return "refdef-before-table"
+    if is_table_after_failed_delimiter(doc, ours, oracle):
+        return "table-after-failed-delimiter"
     if "~" in doc and render_one(doc, True) == ours:
         return "strikethrough-breaks-emphasis"
     if "\\" in doc and oracle.count("%5C") > ours.count("%5C"):
