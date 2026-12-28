@@ -70,9 +70,9 @@ fn check(_: void, source: []const u8) !void {
     const gpa = testing.allocator;
     const options: markdown.Parser.Options = .{ .extensions = .full };
 
-    var first = try markdown.Parser.init(gpa, source, options);
+    var first: markdown.Parser = try .init(gpa, source, options);
     defer first.deinit();
-    var second = try markdown.Parser.init(gpa, source, options);
+    var second: markdown.Parser = try .init(gpa, source, options);
     defer second.deinit();
 
     var events: std.ArrayList(markdown.Event) = .empty;
@@ -82,7 +82,7 @@ fn check(_: void, source: []const u8) !void {
 
     // The document tree, when read back, gives the same event stream as the
     // parser did.
-    var document = try markdown.Document.init(gpa, source, options);
+    var document: markdown.Document = try .init(gpa, source, options);
     defer document.deinit();
     var from_tree = document.events(.root);
     for (events.items) |stored| {
@@ -99,7 +99,7 @@ fn check(_: void, source: []const u8) !void {
 
     var from_document: Io.Writer.Allocating = .init(gpa);
     defer from_document.deinit();
-    var writer = markdown.HtmlWriter.init(&from_document.writer, .trusted);
+    var writer: markdown.HtmlWriter = .init(&from_document.writer, .trusted);
     var tree_events = document.events(.root);
     while (tree_events.next()) |event| try writer.write(event);
 
@@ -173,7 +173,9 @@ fn checkStream(
                 .code_span => switch (event.data) {
                     .text => {},
                     .exit => |element| {
-                        if (std.meta.activeTag(element) != .code_span) return error.NestedInCodeSpan;
+                        if (std.meta.activeTag(element) != .code_span) {
+                            return error.NestedInCodeSpan;
+                        }
                     },
                     else => return error.NonTextInCodeSpan,
                 },
@@ -215,7 +217,8 @@ fn checkStream(
             .exit => |element| {
                 if (frames.items.len == 0) return error.ExitWithoutEnter;
                 const frame = frames.pop().?;
-                if (std.meta.activeTag(frame.element) != std.meta.activeTag(element)) return error.MismatchedExit;
+                const frame_tag = std.meta.activeTag(frame.element);
+                if (frame_tag != std.meta.activeTag(element)) return error.MismatchedExit;
                 const as_enter = markdown.Event{
                     .span = frame.enter.span,
                     .data = .{ .enter = element },

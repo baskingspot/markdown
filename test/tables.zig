@@ -32,7 +32,8 @@ test "unicode whitespace includes Zs and the four ASCII controls" {
 
 test "unicode punctuation covers P and S general categories" {
     const punctuation = [_]u21{
-        '!', '$', '+', '<', '=', '>', '^', '`', '|', '~', '@', 0xA1, 0x2014, 0x20AC, 0x00A9, 0x2190, 0x1F600,
+        '!',    '$',    '+',    '<',     '=', '>', '^', '`', '|', '~', '@', 0xA1, 0x2014,
+        0x20AC, 0x00A9, 0x2190, 0x1F600,
     };
     for (punctuation) |cp| try testing.expect(unicode.isPunctuation(cp));
     const letters = [_]u21{ 'a', 'Z', '0', 0x00E9, 0x03B1, 0x4E2D };

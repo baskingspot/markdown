@@ -75,7 +75,12 @@ fn load(gpa: mem.Allocator, source: []const u8) !Inventory {
     var line: LineIterator = .{ .text = body };
     while (line.next()) |current| {
         if (current.text.len > 0 and current.text[0] == '#') {
-            section = mem.trim(u8, mem.trimStart(u8, current.text, "#"), &ascii.whitespace);
+            var level: usize = 0;
+            while (level < current.text.len and current.text[level] == '#') level += 1;
+            // A subsection heading (### and deeper) stays in its ## section.
+            if (level <= 2) {
+                section = mem.trim(u8, current.text[level..], &ascii.whitespace);
+            }
             continue;
         }
         if (!isExampleFence(current.text)) continue;
@@ -157,9 +162,9 @@ const override_raw_html_649: Override = .{
 };
 const override_raw_html_650: Override = .{
     .number = 650,
-    .html = "<p>foo <!--> foo --&gt;</p>\n<p>foo &lt;!-- foo---&gt;</p>\n",
+    .html = "<p>foo <!--> foo --&gt;</p>\n<p>foo <!-- foo---></p>\n",
     .source = "CommonMark 0.31.2 §4.6 Raw HTML",
-    .reason = "0.29-gfm expects the old comment rule; 0.31.2 follows the HTML comment grammar",
+    .reason = "0.29-gfm expects the old rule; 0.31.2 accepts `<!-- foo--->`",
 };
 
 /// In the all-extensions pass, the autolink extension changes three base
@@ -346,7 +351,8 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
             if (mem.eql(u8, example.section, "HTML tag filter")) {
                 case.html = .{ .raw_html = .filter, .urls = .any };
             }
-            if (mem.eql(u8, example.html, "<IGNORE>")) case.ignore_expected = true;
+            const expected = mem.trim(u8, example.html, &ascii.whitespace);
+            if (mem.eql(u8, expected, "<IGNORE>")) case.ignore_expected = true;
             return case;
         },
     }
