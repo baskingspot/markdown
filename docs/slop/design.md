@@ -205,7 +205,10 @@ strings. That also keeps the block tree in memory. Measure it before a release.
   are counted as cmark-only and not named. Examples include a comment ending in
   dashes before `-->` (CommonMark §4.6), a reference definition title followed
   by text (§4.7), and a loose list around a reference definition (§5.3). A core
-  mismatch where commonmark.js does not match our output is a failure.
+  mismatch where commonmark.js does not match our output is a failure, except
+  for one named core case: `nbsp-kept` (CommonMark 0.31.2 §5.1), where
+  paragraph content trims spaces or tabs, not Unicode whitespace; cmark keeps
+  the nonbreaking space and commonmark.js strips it.
 - cmark-gfm named divergences, where the spec wins (`tools/check_differential.py`):
   - tasklist-any-x: GFM §5.3 uses the leading task marker; cmark-gfm checks any
     `[x]` on the item line.
@@ -216,7 +219,7 @@ strings. That also keeps the block tree in memory. Measure it before a release.
   - strikethrough-breaks-emphasis: CommonMark §6.2 and GFM §6.5; strikethrough
     is additive, and cmark-gfm changes emphasis around tildes, dropping `_`
     emphasis or adding emphasis where we keep literal text.
-  - strikethrough-symbol-flanking: GFM §6.5 with CommonMark 0.31.2 §6.2;
+  - symbol-flanking: GFM §6.5 with CommonMark 0.31.2 §6.2;
     CommonMark 0.31.2 counts Unicode symbols as punctuation for flanking,
     where cmark-gfm's 0.29 base does not. This affects both strikethrough and
     underscore emphasis next to a symbol.

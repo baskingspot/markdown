@@ -44,6 +44,16 @@ GFM_EXTENSIONS = ["-e", "table", "-e", "strikethrough", "-e", "autolink", "-e", 
 # binary. The published spec is authoritative.
 KNOWN_DIVERGENCES = [
     {
+        "name": "nbsp-kept",
+        "mode": "core",
+        "input": "\xa0\n",
+        "ours": "<p>\xa0</p>\n",
+        "oracle": "<p>\xa0</p>\n",
+        "js": "<p></p>\n",
+        "source": "CommonMark 0.31.2 §5.1 Paragraphs",
+        "reason": "paragraph content trims spaces or tabs, not Unicode whitespace; cmark keeps the nonbreaking space and commonmark.js strips it",
+    },
+    {
         "name": "autolink-after-angle-bracket",
         "mode": "gfm",
         "input": "<http://foo.bar/baz bim>\n",
@@ -206,7 +216,7 @@ KNOWN_DIVERGENCES = [
         "reason": "cmark-gfm unescapes \\| in the paragraph prefix before a table header; §4.10 only defines escaped pipes inside table cells",
     },
     {
-        "name": "strikethrough-symbol-flanking",
+        "name": "symbol-flanking",
         "mode": "gfm",
         "input": "~~€~~d\n",
         "ours": "<p>~~€~~d</p>\n",
@@ -720,7 +730,7 @@ def classify_gfm(doc, ours, oracle):
             html.count("<em>") + html.count("<strong>") + html.count("<del>")
         )
         if markup(ours) != markup(oracle):
-            return "strikethrough-symbol-flanking"
+            return "symbol-flanking"
     if re.fullmatch(r"~~[^\r\n~]+~[^\r\n~]*~~\r?\n?", doc):
         if "<del>" in ours and "<del>" not in oracle:
             return "strikethrough-mismatched-run"
@@ -887,6 +897,13 @@ def commonmark_js(doc):
     return result
 
 
+def classify_core(doc, ours, oracle, js):
+    """Only the named core exception: commonmark.js strips NBSP."""
+    if "\xa0" in doc and js is not None and tiebreak_equal(js, ours.replace("\xa0", "")):
+        return "nbsp-kept"
+    return None
+
+
 SELF_TESTS = [
     {
         "name": "decoded-backslash-in-autolink",
@@ -904,8 +921,7 @@ def verify_self_tests():
         if case["mode"] == "core":
             oracle = cmark_plain(case["input"])
             js = commonmark_js(case["input"])
-            excused = js is not None and tiebreak_equal(js, case["bad_ours"])
-            name = "cmark-only" if excused else None
+            name = classify_core(case["input"], case["bad_ours"], oracle, js)
         else:
             oracle = normalize_inputs(cmark_gfm_ext(case["input"]))
             name = classify_gfm(case["input"], case["bad_ours"], oracle)
@@ -921,9 +937,10 @@ def verify_self_tests():
 def verify_known_cases():
     failures = 0
     for case in KNOWN_DIVERGENCES:
-        ours = render_one(case["input"], False)
-        oracle = cmark_gfm_ext(case["input"])
-        if oracle is not None:
+        plain = case["mode"] == "core"
+        ours = render_one(case["input"], plain)
+        oracle = cmark_plain(case["input"]) if plain else cmark_gfm_ext(case["input"])
+        if not plain and oracle is not None:
             oracle = normalize_inputs(oracle)
         if ours != case["ours"]:
             print(f"named case {case['name']}: our output changed")
@@ -937,6 +954,14 @@ def verify_known_cases():
             print(f"  expect: {case['oracle']!r}")
             print(f"  got:    {oracle!r}")
             failures += 1
+        elif "js" in case:
+            js = commonmark_js(case["input"])
+            if js != case["js"]:
+                print(f"named case {case['name']}: commonmark.js output changed")
+                print(f"  input:  {case['input']!r}")
+                print(f"  expect: {case['js']!r}")
+                print(f"  got:    {js!r}")
+                failures += 1
     return failures
 
 
@@ -1030,7 +1055,12 @@ def main():
             our_min = render_one(minimized, True)
             oracle_min = cmark_plain(minimized)
             js = commonmark_js(minimized)
-            if js is not None and tiebreak_equal(js, our_min):
+            kind = classify_core(minimized, our_min, oracle_min, js)
+            if kind is not None:
+                known_seen[kind] = known_seen.get(kind, 0) + 1
+                if kind not in known_examples:
+                    known_examples[kind] = (minimized, our_min, oracle_min)
+            elif js is not None and tiebreak_equal(js, our_min):
                 cmark_only += 1
                 if len(cmark_only_examples) < 5:
                     cmark_only_examples.append((minimized, our_min, oracle_min))
