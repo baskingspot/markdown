@@ -1238,7 +1238,9 @@ const Parser = struct {
     fn findEmail(text: []const u8) ?EmailMatch {
         var at: usize = 0;
         while (mem.findScalarPos(u8, text, at, '@')) |found| : (at = found + 1) {
-            if (found + 1 >= text.len or !ascii.isAlphanumeric(text[found + 1])) continue;
+            if (found + 1 >= text.len or
+                (!ascii.isAlphanumeric(text[found + 1]) and
+                    text[found + 1] != '-' and text[found + 1] != '_')) continue;
             var local = found;
             while (local > 0 and isEmailLocal(text[local - 1])) local -= 1;
             if (local == found) continue;
