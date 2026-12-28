@@ -25,6 +25,7 @@ const Suite = enum {
     gfm_section,
     gfm_all,
     extensions,
+    extra,
 };
 
 const Example = struct {
@@ -207,6 +208,7 @@ fn expectedHtml(suite: Suite, example: Example) []const u8 {
         .gfm_section => &gfm_section_overrides,
         .gfm_all => &gfm_all_overrides,
         .extensions => &.{},
+        .extra => &.{},
     };
     for (list) |override| {
         if (override.number == example.number) return override.html;
@@ -226,6 +228,7 @@ const known_failures_commonmark: []const u32 = &.{};
 const known_failures_gfm_section: []const u32 = &.{};
 const known_failures_gfm_all: []const u32 = &.{};
 const known_failures_extensions: []const u32 = &.{};
+const known_failures_extra: []const u32 = &.{};
 
 fn knownFailure(suite: Suite, number: u32) bool {
     const list: []const u32 = switch (suite) {
@@ -233,6 +236,7 @@ fn knownFailure(suite: Suite, number: u32) bool {
         .gfm_section => known_failures_gfm_section,
         .gfm_all => known_failures_gfm_all,
         .extensions => known_failures_extensions,
+        .extra => known_failures_extra,
     };
     for (list) |entry| {
         if (entry == number) return true;
@@ -355,6 +359,7 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
             if (mem.eql(u8, expected, "<IGNORE>")) case.ignore_expected = true;
             return case;
         },
+        .extra => return .{ .extensions = .full },
     }
 }
 
@@ -474,4 +479,12 @@ test "cmark-gfm extension edge cases" {
     defer inventory.deinit();
     try testing.expectEqual(@as(usize, 30), inventory.examples.len);
     try runSuite(testing.allocator, .extensions, fixture, "extensions");
+}
+
+test "targeted differential cases" {
+    const fixture = @embedFile("extra.txt");
+    var inventory = try load(testing.allocator, fixture);
+    defer inventory.deinit();
+    try testing.expectEqual(@as(usize, 18), inventory.examples.len);
+    try runSuite(testing.allocator, .extra, fixture, "extra");
 }

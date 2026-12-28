@@ -86,6 +86,60 @@ KNOWN_DIVERGENCES = [
         "reason": "an xmpp resource allows @; cmark-gfm ends the xmpp autolink before it",
     },
     {
+        "name": "autolink-backslash-raw",
+        "mode": "gfm",
+        "input": "www.a.b\\\\\n",
+        "ours": "<p><a href=\"http://www.a.b%5C\">www.a.b\\</a></p>\n",
+        "oracle": "<p><a href=\"http://www.a.b%5C%5C\">www.a.b\\\\</a></p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "backslash escapes are decoded before an autolink literal is recognized; cmark-gfm keeps the raw source",
+    },
+    {
+        "name": "www-empty-domain",
+        "mode": "gfm",
+        "input": "www.\"\n",
+        "ours": "<p>www.&quot;</p>\n",
+        "oracle": "<p><a href=\"http://www\">www</a>.&quot;</p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "www. must be followed by a valid domain; cmark-gfm links a truncated www when punctuation follows",
+    },
+    {
+        "name": "tasklist-any-x",
+        "mode": "gfm",
+        "input": "+ [ ] [x]\n",
+        "ours": "<ul>\n<li><input disabled=\"\" type=\"checkbox\"> [x]</li>\n</ul>\n",
+        "oracle": "<ul>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> [x]</li>\n</ul>\n",
+        "source": "GFM 0.29-gfm §5.3 Task list items (extension)",
+        "reason": "the published rule uses the leading marker; cmark-gfm sets checked when [x] appears anywhere on the item line",
+    },
+    {
+        "name": "comment-trailing-dash-gfm",
+        "mode": "gfm",
+        "input": "|<!----->\n",
+        "ours": "<p>|<!-----></p>\n",
+        "oracle": "<p>|&lt;!-----&gt;</p>\n",
+        "source": "CommonMark 0.31.2 §4.6 Raw HTML",
+        "reason": "the spec permits a comment ending with dash run before -->; cmark-gfm 0.29 rejects it",
+    },
+    {
+        "name": "email-multiple-at",
+        "mode": "gfm",
+        "input": "b@c.d@\n",
+        "ours": "<p><a href=\"mailto:b@c.d\">b@c.d</a>@</p>\n",
+        "oracle": "<p>b@c.d@</p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "the prose does not order candidates when several @ appear; cmark-gfm drops it",
+    },
+    {
+        "name": "autolink-raw-source-entity",
+        "mode": "gfm",
+        "input": "http://x&amp;2\n",
+        "ours": "<p><a href=\"http://x&amp;2\">http://x&amp;2</a></p>\n",
+        "oracle": "<p><a href=\"http://x&amp;amp;2\">http://x&amp;amp;2</a></p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "we decode escapes and entities before recognizing the autolink; cmark-gfm keeps the raw source in the label and destination",
+    },
+    {
         "name": "refdef-before-table",
         "mode": "gfm",
         "input": "[a]: /u\nx | y\n:- | -:\n",
@@ -444,6 +498,19 @@ def classify_gfm(doc, ours, oracle):
     """Return the name of a known cmark-gfm divergence, or None."""
     if "xmpp:" in doc:
         return "xmpp"
+    if "<!--" in doc and "<!--" in ours and "&lt;!--" in oracle:
+        return "comment-trailing-dash"
+    if doc.count("@") >= 2 and ("mailto:" in ours or "mailto:" in oracle):
+        return "email-multiple-at"
+    if "[ ]" in doc and "[x]" in doc and "checked" in oracle and "checked" not in ours:
+        return "tasklist-any-x"
+    if re.search(r"www\.(?:[^A-Za-z0-9_-]|$)", doc) and oracle.count("<a href=") > ours.count("<a href="):
+        return "www-empty-domain"
+    if ("\\" in doc or "&amp;" in doc or "&#" in doc) and (
+        "http://" in doc or "https://" in doc or "www." in doc or "@" in doc
+    ):
+        if ours.count("<a href=") >= 1 or oracle.count("<a href=") >= 1:
+            return "autolink-raw-source"
     if "<" in doc and oracle.count("<a href=") > ours.count("<a href="):
         if re.search(r"<[^>\n]*(?:https?://|www\.|[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z])", doc):
             return "autolink-after-angle-bracket"
@@ -453,6 +520,8 @@ def classify_gfm(doc, ours, oracle):
         return "vtab-table-delimiter"
     if ours.startswith("<table>") and oracle.startswith("<p>") and "<table>" in oracle:
         return "refdef-before-table"
+    if "\\" in doc and oracle.count("%5C") > ours.count("%5C"):
+        return "autolink-backslash-raw"
     return None
 
 

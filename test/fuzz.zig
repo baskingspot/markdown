@@ -41,6 +41,11 @@ test "document properties hold on the seed corpus" {
         "&#1234567; &#12345678; &#x10FFFF; &#x110000; &#xFFFFFF; &#;",
         "[a\u{00A0}b]\n\n[a b]: /u\n",
         "\u{FEFF}# bom\n\u{FEFF}next",
+        "- [ ] #\n- [x] ~~~\n- [ ] <!-- c -->\n",
+        "[a b]: /u\nx | y\n:- | -:\n",
+        "o@.o@ o@.o a@b.example a_b@c.d a@b..c http:// http://a http://&#9;foo",
+        "|\\\\a@.c &gE;b@.e a\\_b@c.d a&amp;b@c.d a\\b@c.d",
+        "a|b\n-|-\n~\n<!-----> <!-- foo---> <!--> <!--->",
     } });
 }
 
