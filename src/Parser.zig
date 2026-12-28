@@ -29,6 +29,8 @@ scratch: ArenaAllocator,
 tree: block.Tree,
 extensions: EnumSet(Extension),
 pending: ArrayList(Step),
+inline_events: []const Event,
+inline_index: usize,
 line_buffer: ArrayList(u8),
 offset_buffer: ArrayList(u32),
 reference_expansion: u64,
@@ -73,7 +75,7 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
     const tree = try block.parse(arena.allocator(), gpa, source, parser_options.extensions);
     var pending: ArrayList(Step) = .empty;
     if (tree.node(.root).first_child != .none) {
-        try pending.append(arena.allocator(), .{ .enter = tree.node(.root).first_child });
+        try pending.append(gpa, .{ .enter = tree.node(.root).first_child });
     }
     return .{
         .gpa = gpa,
@@ -82,6 +84,8 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
         .tree = tree,
         .extensions = parser_options.extensions,
         .pending = pending,
+        .inline_events = &.{},
+        .inline_index = 0,
         .line_buffer = .empty,
         .offset_buffer = .empty,
         .reference_expansion = 0,
@@ -90,6 +94,7 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
 }
 
 pub fn deinit(self: *Parser) void {
+    self.pending.deinit(self.gpa);
     self.tree.deinit(self.gpa);
     self.line_buffer.deinit(self.gpa);
     self.offset_buffer.deinit(self.gpa);
@@ -101,7 +106,12 @@ pub fn deinit(self: *Parser) void {
 /// Return the next event, or null after the document ends. Event slices stay
 /// valid until `deinit`; the source must stay alive and unchanged as well.
 pub fn next(self: *Parser) Allocator.Error!?Event {
-    while (self.pending.items.len != 0) {
+    while (self.inline_index < self.inline_events.len or self.pending.items.len != 0) {
+        if (self.inline_index < self.inline_events.len) {
+            const event = self.inline_events[self.inline_index];
+            self.inline_index += 1;
+            return event;
+        }
         const step = self.pending.pop().?;
         switch (step) {
             .event => |event| return event,
@@ -122,7 +132,7 @@ pub fn next(self: *Parser) Allocator.Error!?Event {
             .enter => |index| {
                 if (self.tree.node(index).data == .removed) continue;
                 if (self.tree.node(index).next_sibling != .none) {
-                    try self.pending.append(self.arena.allocator(), .{
+                    try self.pending.append(self.gpa, .{
                         .enter = self.tree.node(index).next_sibling,
                     });
                 }
@@ -139,12 +149,12 @@ fn enter(self: *Parser, index: block.Index) Allocator.Error!Event {
         return .{ .span = node.span, .data = .thematic_break };
     }
     const event_element = try self.element(index);
-    try self.pending.append(self.arena.allocator(), .{ .exit = .{
+    try self.pending.append(self.gpa, .{ .exit = .{
         .index = index,
         .element = event_element,
     } });
     if (node.first_child != .none) {
-        try self.pending.append(self.arena.allocator(), .{ .enter = node.first_child });
+        try self.pending.append(self.gpa, .{ .enter = node.first_child });
     } else {
         try self.queueLeaf(index);
     }
@@ -171,6 +181,7 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
     const events = try inline_parser.parse(
         &self.scratch,
         self.arena.allocator(),
+        self.gpa,
         content,
         &self.tree.references,
         self.extensions,
@@ -178,16 +189,13 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
         self.reference_expansion_limit,
         table_cell,
     );
-    var index = events.len;
-    while (index != 0) {
-        index -= 1;
-        try self.pending.append(self.arena.allocator(), .{ .event = events[index] });
-    }
+    self.inline_events = events;
+    self.inline_index = 0;
 }
 
 fn queueCode(self: *Parser, content: block.BlockContent, html: bool) Allocator.Error!void {
     if (content.count == 0) return;
-    try self.pending.append(self.arena.allocator(), .{ .code = .{
+    try self.pending.append(self.gpa, .{ .code = .{
         .first = content.first,
         .end = content.first + content.count,
         .html = html,
@@ -241,7 +249,7 @@ fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
 
 fn queueCodeContinuation(self: *Parser, cursor: Step.CodeCursor) Allocator.Error!void {
     if (cursor.first == cursor.end) return;
-    try self.pending.append(self.arena.allocator(), .{ .code = cursor });
+    try self.pending.append(self.gpa, .{ .code = cursor });
 }
 
 fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
