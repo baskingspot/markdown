@@ -219,10 +219,35 @@ fn expectedHtml(suite: Suite, example: Example) []const u8 {
 const Report = struct {
     passed: u32 = 0,
     expected_failures: u32 = 0,
+    line_endings_expected: u32 = 0,
     unexpected_failures: u32 = 0,
     stale_expected_failures: u32 = 0,
     shown: u32 = 0,
 };
+
+const LineEndingFailure = struct {
+    suite: Suite,
+    variant: []const u8,
+    number: u32,
+};
+
+/// Line-ending variants that currently differ from LF. Each entry must shrink:
+/// a listed variant that starts matching LF fails the suite until removed.
+const known_line_ending_failures = [_]LineEndingFailure{
+    .{ .suite = .extensions, .variant = "crlf", .number = 4 },
+    .{ .suite = .extensions, .variant = "crlf", .number = 6 },
+    .{ .suite = .extra, .variant = "crlf", .number = 15 },
+    .{ .suite = .extra, .variant = "crlf", .number = 16 },
+    .{ .suite = .extra, .variant = "crlf", .number = 42 },
+};
+
+fn lineEndingKnownFailure(suite: Suite, variant: []const u8, number: u32) bool {
+    for (known_line_ending_failures) |entry| {
+        if (entry.suite == suite and entry.number == number and
+            mem.eql(u8, entry.variant, variant)) return true;
+    }
+    return false;
+}
 
 const known_failures_commonmark: []const u32 = &.{};
 const known_failures_gfm_section: []const u32 = &.{};
@@ -363,6 +388,21 @@ fn renderCaseFor(suite: Suite, example: Example) !?RenderCase {
     }
 }
 
+/// Rewrites every LF in `source` as `ending`. The HTML parser must give the
+/// same output for CR, CRLF, and LF line endings.
+fn withLineEnding(gpa: mem.Allocator, source: []const u8, ending: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var rest = source;
+    while (mem.findScalar(u8, rest, '\n')) |at| {
+        try out.appendSlice(gpa, rest[0..at]);
+        try out.appendSlice(gpa, ending);
+        rest = rest[at + 1 ..];
+    }
+    try out.appendSlice(gpa, rest);
+    return out.toOwnedSlice(gpa);
+}
+
 fn runSuite(
     gpa: mem.Allocator,
     suite: Suite,
@@ -388,6 +428,52 @@ fn runSuite(
             continue;
         };
         var actual = output.written();
+        const lf_actual = output.written();
+
+        const variants = [_]struct { name: []const u8, ending: []const u8 }{
+            .{ .name = "crlf", .ending = "\r\n" },
+            .{ .name = "cr", .ending = "\r" },
+        };
+        for (variants) |variant| {
+            const variant_source = try withLineEnding(gpa, example.markdown, variant.ending);
+            defer gpa.free(variant_source);
+            var variant_output: Io.Writer.Allocating = .init(gpa);
+            defer variant_output.deinit();
+            try render(gpa, variant_source, case, &variant_output.writer);
+            const known = lineEndingKnownFailure(suite, variant.name, example.number);
+            if (!mem.eql(u8, variant_output.written(), lf_actual)) {
+                if (known) {
+                    report.line_endings_expected += 1;
+                } else {
+                    report.unexpected_failures += 1;
+                    if (report.shown < max_shown) {
+                        report.shown += 1;
+                        std.debug.print(
+                            "{s}: example {d} ({s}) {s} line endings differ from LF\n" ++
+                                "--- markdown (LF) ---\n{s}\n--- LF ---\n{s}\n" ++
+                                "--- {s} ---\n{s}\n",
+                            .{
+                                label,
+                                example.number,
+                                example.section,
+                                variant.name,
+                                example.markdown,
+                                lf_actual,
+                                variant.name,
+                                variant_output.written(),
+                            },
+                        );
+                    }
+                }
+            } else if (known) {
+                report.stale_expected_failures += 1;
+                std.debug.print(
+                    "{s}: example {d} ({s}) {s} now matches LF; " ++
+                        "remove it from known line-ending failures\n",
+                    .{ label, example.number, example.section, variant.name },
+                );
+            }
+        }
 
         const want = if (suite == .extensions) example.html else expectedHtml(suite, example);
         var owned_want: ?[]u8 = null;
@@ -442,6 +528,12 @@ fn runSuite(
         "conformance {s}: {d} passed, {d} known failures, {d} unexpected failures\n",
         .{ label, report.passed, report.expected_failures, report.unexpected_failures },
     );
+    if (report.line_endings_expected > 0) {
+        std.debug.print("{s}: {d} known line-ending failures\n", .{
+            label,
+            report.line_endings_expected,
+        });
+    }
     if (report.stale_expected_failures > 0) {
         std.debug.print("{s}: {d} listed failures now pass\n", .{
             label,

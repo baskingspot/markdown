@@ -49,6 +49,9 @@ test "document properties hold on the seed corpus" {
         "**foo*\n***foo***\n*foo***\n",
         ">  <div>\n| a | b |\n|---|:-:|\n| 1 |\n```zig\nx\n```\n",
         "&amp;x\\*y\n",
+        "line one\nline two\n\nnext\n",
+        "a\r\n\r\nb",
+        "a\rb\r\r c",
         "&[]()&copy;\n&**b**&copy;\n&<g>&copy;\n",
         "http://a_ http://a.b_ www.a.b_ http://a__ http://a_b\n",
         "d~_c_\n**>d~*a** \n",
@@ -102,10 +105,12 @@ fn check(_: void, source: []const u8) !void {
     var second: markdown.Parser = try .init(gpa, source, options);
     defer second.deinit();
 
+    var event_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer event_arena.deinit();
     var events: std.ArrayList(markdown.Event) = .empty;
     defer events.deinit(gpa);
 
-    try checkStream(gpa, source, &first, &second, &events);
+    try checkStream(gpa, event_arena.allocator(), source, &first, &second, &events);
 
     // The document tree, when read back, gives the same event stream as the
     // parser did.
@@ -272,8 +277,45 @@ const TableState = struct {
 
 /// Checks every stream invariant while stepping `first` against `second`, and
 /// appends the first parser's events for the caller.
+fn cloneElement(arena: mem.Allocator, element: markdown.Event.Element) !markdown.Event.Element {
+    return switch (element) {
+        .code_block => |block| switch (block) {
+            .indented => .{ .code_block = .indented },
+            .fenced => |info| .{ .code_block = .{ .fenced = try arena.dupe(u8, info) } },
+        },
+        .table => |table| .{ .table = .{
+            .alignments = try arena.dupe(markdown.Event.Alignment, table.alignments),
+        } },
+        .link => |link| .{ .link = .{
+            .destination = try arena.dupe(u8, link.destination),
+            .title = if (link.title) |title| try arena.dupe(u8, title) else null,
+        } },
+        .image => |image| .{ .image = .{
+            .destination = try arena.dupe(u8, image.destination),
+            .title = if (image.title) |title| try arena.dupe(u8, title) else null,
+        } },
+        inline else => |payload, tag| @unionInit(markdown.Event.Element, @tagName(tag), payload),
+    };
+}
+
+/// Deep-copies an event so later comparisons detect slices the parser has
+/// overwritten.
+fn cloneEvent(arena: mem.Allocator, event: markdown.Event) !markdown.Event {
+    const data: markdown.Event.Data = switch (event.data) {
+        .enter => |element| .{ .enter = try cloneElement(arena, element) },
+        .exit => |element| .{ .exit = try cloneElement(arena, element) },
+        .text => |bytes| .{ .text = try arena.dupe(u8, bytes) },
+        .html => |bytes| .{ .html = try arena.dupe(u8, bytes) },
+        .soft_break => .soft_break,
+        .hard_break => .hard_break,
+        .thematic_break => .thematic_break,
+    };
+    return .{ .span = event.span, .data = data };
+}
+
 fn checkStream(
     gpa: mem.Allocator,
+    clone_arena: mem.Allocator,
     source: []const u8,
     first: *markdown.Parser,
     second: *markdown.Parser,
@@ -293,7 +335,7 @@ fn checkStream(
         const event = a.?;
         const twin = b.?;
         if (!event.eql(twin)) return error.NondeterministicEvent;
-        try events.append(gpa, event);
+        try events.append(gpa, try cloneEvent(clone_arena, event));
 
         if (event.span.start > event.span.end) return error.InvertedSpan;
         if (event.span.end > source_len) return error.SpanPastSource;
