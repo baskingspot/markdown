@@ -12,11 +12,26 @@ checked. Dates are when a fact was tested.
 
 Both were the newest on 2026-12-27.
 
-GFM is written against CommonMark 0.29. Where the two disagree, 0.31.2 wins.
-The published page and `test/spec.txt` in github/cmark-gfm are different
-documents (compared 2026-12-27). The page has single-tilde strikethrough, a
-`~~~` run that does not strike, and `mailto:` and `xmpp:` autolinks. The file in
-the repo has none of these. The page wins.
+GFM is written against CommonMark 0.29. The published page and `test/spec.txt` in
+github/cmark-gfm are different documents (compared 2026-12-27). The page has
+single-tilde strikethrough, a `~~~` run that does not strike, and `mailto:` and
+`xmpp:` autolinks. The file in the repo has none of these.
+
+When sources disagree, the first one in this list wins:
+
+1. CommonMark 0.31.2.
+2. The examples on the published GFM page.
+3. An explicit case in cmark-gfm's `test/extensions.txt`. It has the same authors
+   as the page, and it is later and more specific than the page's prose.
+4. The prose on the published GFM page.
+
+What cmark-gfm does with an input that none of these covers is evidence, not
+authority. Two results of the rule:
+
+- `http://inlines` links, although the prose asks for a period in the domain,
+  because `extensions.txt` expects the link. `www.` autolinks need the period.
+- `o@.o` does not link, although cmark-gfm links it. The prose asks for one or
+  more characters before the period.
 
 GFM names five extensions. Four change the parse: tables, strikethrough,
 autolinks, and task list items. The fifth, disallowed raw HTML, changes only the
