@@ -17,3 +17,7 @@ All notable changes to markdown are recorded here. The format follows
 ### Changed
 
 - `Parser.Options.extensions` defaults to `markdown.gfm`. `.full` now names all six extensions, including `math` and `footnotes`; code that passed `.full` to mean GFM must pass `markdown.gfm`.
+
+### Fixed
+
+- Trailing newline events from `.html_block` and indented `.code_block` now carry spans that cover the source line ending, so `span.slice(source)` matches the event bytes.
