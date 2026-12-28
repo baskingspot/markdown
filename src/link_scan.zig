@@ -216,6 +216,18 @@ pub fn lineEndingEnd(input: []const u8, start: usize) ?usize {
     };
 }
 
+/// A footnote label is nonempty, with no `[`, `]`, or ASCII whitespace.
+pub fn footnoteLabelValid(raw: []const u8) bool {
+    if (raw.len == 0) return false;
+    for (raw) |c| {
+        if (c == '[' or c == ']') return false;
+        if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Fold a label for lookup: Unicode case fold, trim, and collapse whitespace.
 /// Backslashes stay in the label, as CommonMark's matching rule requires.
 pub fn normalizeLabel(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
@@ -258,7 +270,10 @@ pub fn decodeEntities(arena: Allocator, raw: []const u8) Allocator.Error![]const
 }
 
 /// Replace NUL without changing any other byte, including entity spelling.
+/// A slice with no NUL returns where it is, so the common case allocates
+/// nothing.
 pub fn replaceNul(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    if (mem.findScalar(u8, raw, 0) == null) return raw;
     var out: ArrayList(u8) = .empty;
     try out.ensureTotalCapacity(arena, raw.len);
     for (raw) |c| {

@@ -103,7 +103,6 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
 }
 
 pub fn deinit(self: *Parser) void {
-    if (self.inline_events) |events| self.gpa.free(events);
     self.inline_lists.deinit(self.gpa);
     self.pending.deinit(self.gpa);
     self.tree.deinit(self.gpa);
@@ -124,7 +123,6 @@ pub fn next(self: *Parser) Allocator.Error!?Event {
                 self.inline_index += 1;
                 return event;
             }
-            self.gpa.free(events);
             self.inline_events = null;
             self.inline_index = 0;
         }
@@ -243,21 +241,26 @@ fn queueText(self: *Parser, value: block.BlockContent) Allocator.Error!void {
 }
 
 fn queueContent(self: *Parser, content: block.Content) Allocator.Error!void {
-    const events = try inline_parser.parse(
+    try inline_parser.parseInto(
         &self.scratch,
         self.arena.allocator(),
         self.gpa,
         &self.inline_lists,
         content,
         &self.tree.references,
+        &self.tree.footnotes,
         self.extensions,
         &self.reference_expansion,
         self.reference_expansion_limit,
+        &self.inline_lists.events,
     );
-    for (events) |*event| switch (event.data) {
-        .text => |*bytes| bytes.* = try self.keep(bytes.*, event.span),
-        else => {},
-    };
+    const events = self.inline_lists.events.items;
+    if (content.offsets != null and content.source_map == null) {
+        for (events) |*event| switch (event.data) {
+            .text, .math, .html => |*bytes| bytes.* = try self.keep(bytes.*, event.span),
+            else => {},
+        };
+    }
     self.inline_events = events;
     self.inline_index = 0;
 }
@@ -310,10 +313,27 @@ fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
             .text => {
                 cursor.piece = .newline;
                 if (line.end == line.start) continue;
-                const bytes = try link_scan.replaceNul(
+                var bytes = try link_scan.replaceNul(
                     self.arena.allocator(),
                     self.tree.source[line.start..line.end],
                 );
+                if (line.newline and line.ending == 0) {
+                    // A line at end of file with no source ending still gets
+                    // the synthetic newline the output requires. There is no
+                    // source byte for a separate event's span, so it rides on
+                    // this line's event.
+                    const combined = try self.arena.allocator().alloc(u8, bytes.len + 1);
+                    @memcpy(combined[0..bytes.len], bytes);
+                    combined[bytes.len] = '\n';
+                    bytes = combined;
+                    cursor.first += 1;
+                    cursor.piece = .tab;
+                    try self.queueCodeContinuation(cursor);
+                    return .{
+                        .span = .init(line.start, line.end),
+                        .data = if (cursor.html) .{ .html = bytes } else .{ .text = bytes },
+                    };
+                }
                 try self.queueCodeContinuation(cursor);
                 return .{
                     .span = .init(line.start, line.end),
@@ -324,8 +344,9 @@ fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
                 cursor.first += 1;
                 cursor.piece = .tab;
                 if (!line.newline) continue;
-                try self.queueCodeContinuation(cursor);
                 const source_end = line.end + line.ending;
+                if (source_end == line.end) continue;
+                try self.queueCodeContinuation(cursor);
                 return .{
                     .span = .init(
                         line.end,
@@ -354,6 +375,7 @@ fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
         .heading => |heading| .{ .heading = .{ .level = heading.level } },
         .code_block => |code| .{ .code_block = try self.codeBlock(code) },
         .html_block => .html_block,
+        .footnote_definition => |note| .{ .footnote_definition = .{ .label = note.label } },
         .table => |table| .{ .table = .{ .alignments = table.alignments } },
         .table_head => .table_head,
         .table_body => .table_body,

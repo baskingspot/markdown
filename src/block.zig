@@ -21,6 +21,10 @@ pub const Extension = options.Extension;
 pub const Extensions = EnumSet(Extension);
 pub const Span = Event.Span;
 
+/// Normalized footnote labels that have a definition. The key and value are
+/// the same arena-owned normalized label.
+pub const Footnotes = std.StringHashMapUnmanaged([]const u8);
+
 // Matches cmark-gfm's amplification bound for cells absent from short rows.
 const max_autocompleted_cells: u32 = 0x80000;
 pub const Index = enum(u32) {
@@ -86,6 +90,17 @@ pub const Content = struct {
             if (end and text_relative > text_len) return line.end + line.ending;
             return line.start + text_relative;
         }
+        if (self.lines.len == 1 and self.lines[0].tab_spaces == 0) {
+            const line = self.lines[0];
+            const text_len = line.end - line.start;
+            const line_len = text_len + @as(u32, if (line.newline) 1 else 0);
+            if (offset <= line_len) {
+                if (end and offset == text_len) return line.end;
+                if (end and offset > text_len) return line.end + line.ending;
+                return line.start + offset;
+            }
+            return line.end + line.ending;
+        }
         var output: u32 = 0;
         for (self.lines) |line| {
             const text_len = line.end - line.start;
@@ -113,6 +128,7 @@ pub const Tree = struct {
     nodes_allocation: []Node,
     lines_allocation: []Line,
     references: std.StringHashMapUnmanaged(Reference),
+    footnotes: Footnotes,
 
     pub fn deinit(self: *Tree, gpa: Allocator) void {
         if (self.nodes_allocation.len != 0) gpa.free(self.nodes_allocation);
@@ -207,6 +223,7 @@ pub const Data = union(enum) {
     table_body,
     table_row,
     table_cell: Cell,
+    footnote_definition: Footnote,
     /// A paragraph with nothing left in it: it held only link definitions, or
     /// a table took its one line. It makes no events, but it stays in the tree,
     /// because a blank line between definitions and a block makes a list loose.
@@ -268,6 +285,12 @@ pub const Table = struct {
 pub const Cell = struct {
     column: u16,
     content: Line,
+};
+
+pub const Footnote = struct {
+    label: []const u8,
+    /// A later definition with the same label is consumed, then removed.
+    duplicate: bool = false,
 };
 
 const SourceLine = struct {
@@ -400,6 +423,9 @@ const Parser = struct {
     lines: ArrayList(Line) = .empty,
     stack: ArrayList(Index) = .empty,
     references: std.StringHashMapUnmanaged(Reference) = .empty,
+    footnotes: Footnotes = .empty,
+    cells: ArrayList(CellRange) = .empty,
+    cell_lines: ArrayList(Line) = .empty,
     position: u32 = 0,
     line_number: u32 = 0,
     line_end: u32 = 0,
@@ -480,7 +506,18 @@ const Parser = struct {
             .heading, .thematic_break, .table_row, .table_cell, .removed => .no,
             .code_block => |code| self.continueCode(index, code, cursor),
             .html_block => |html| if (@backingInt(html.kind) <= 5 or !cursor.blank) .yes else .no,
+            .footnote_definition => self.continueFootnote(cursor),
         };
+    }
+
+    fn continueFootnote(self: *Parser, cursor: *Cursor) Continuation {
+        _ = self;
+        if (cursor.indent >= 4) {
+            cursor.advance(4, .columns);
+            return .yes;
+        }
+        if (cursor.blank) return .yes;
+        return .no;
     }
 
     fn continueItem(self: *Parser, index: Index, item: Item, cursor: *Cursor) Continuation {
@@ -565,6 +602,10 @@ const Parser = struct {
                 // The fence consumed the opening line.
             } else if (!indented and first == '<' and try self.startHtml(container, cursor)) {
                 // The HTML block consumed the opening line.
+            } else if (!indented and self.extensions.contains(.footnotes) and
+                try self.startFootnote(container, cursor))
+            {
+                // The definition consumed the marker and its leading spaces.
             } else if (!indented and self.node(container.*).data == .paragraph) {
                 const paragraph_index = container.*;
                 if (!try self.startSetext(container, cursor, all_matched)) {
@@ -586,6 +627,28 @@ const Parser = struct {
             if (acceptsLines(self.node(container.*).data)) break;
             maybe_lazy = false;
         }
+    }
+
+    fn startFootnote(self: *Parser, container: *Index, cursor: *Cursor) Allocator.Error!bool {
+        const line = cursor.source[cursor.first_nonspace..cursor.line.end];
+        if (line.len < 4 or line[0] != '[' or line[1] != '^') return false;
+        var close: usize = 2;
+        while (close < line.len and line[close] != ']') close += 1;
+        if (close >= line.len or close + 1 >= line.len or line[close + 1] != ':') return false;
+        const raw_label = line[2..close];
+        if (!link_scan.footnoteLabelValid(raw_label)) return false;
+        const start = cursor.first_nonspace;
+        var content = close + 2;
+        while (content < line.len and (line[content] == ' ' or line[content] == '\t')) content += 1;
+        const normalized = try link_scan.normalizeLabel(self.arena, raw_label);
+        const duplicate = self.footnotes.contains(normalized);
+        if (!duplicate) try self.footnotes.put(self.arena, normalized, normalized);
+        cursor.advance(start + @as(u32, @intCast(content)) - cursor.offset, .bytes);
+        container.* = try self.addChild(container.*, .{ .footnote_definition = .{
+            .label = normalized,
+            .duplicate = duplicate,
+        } }, start);
+        return true;
     }
 
     fn startBlockQuote(self: *Parser, container: *Index, cursor: *Cursor) Allocator.Error!void {
@@ -739,22 +802,22 @@ const Parser = struct {
         const candidate_alignments = try delimiterAlignments(
             self.gpa,
             delimiter_line,
+            &self.cells,
         ) orelse return false;
         defer self.gpa.free(candidate_alignments);
         const header_text_len = header_content.bytes.len -
             @as(usize, if (header_content.lines[0].newline) 1 else 0);
         const header_cells = try splitRow(
             self.gpa,
+            &self.cells,
             header_content.bytes[0..header_text_len],
         ) orelse return false;
-        defer self.gpa.free(header_cells);
         if (header_cells.len != candidate_alignments.len) return false;
         const table_span = header_content.span(0, @intCast(header_text_len));
-        var cell_lines: ArrayList(Line) = .empty;
-        defer cell_lines.deinit(self.gpa);
+        self.cell_lines.clearRetainingCapacity();
         for (header_cells) |range| {
             const span = header_content.span(range.start, range.end);
-            try cell_lines.append(self.gpa, .{
+            try self.cell_lines.append(self.gpa, .{
                 .start = span.start,
                 .end = span.end,
                 .ending = 0,
@@ -779,7 +842,7 @@ const Parser = struct {
         } }, table_span.start);
         const head = try self.addChild(table, .table_head, table_span.start);
         const row = try self.addChild(head, .table_row, table_span.start);
-        for (cell_lines.items, 0..) |line, column| {
+        for (self.cell_lines.items, 0..) |line, column| {
             const cell = try self.addChild(row, .{ .table_cell = .{
                 .column = @intCast(column),
                 .content = line,
@@ -801,13 +864,12 @@ const Parser = struct {
         else
             container.*;
         const line = cursor.source[cursor.first_nonspace..cursor.line.end];
-        const ranges = try splitRow(self.gpa, line) orelse {
+        const ranges = try splitRow(self.gpa, &self.cells, line) orelse {
             try self.closeTo(table);
             try self.closeToParent(table);
             container.* = self.current();
             return false;
         };
-        defer self.gpa.free(ranges);
         const columns = self.node(table).data.table.alignments.len;
         const actual = @min(ranges.len, columns);
         const old_data = self.node(table).data.table;
@@ -928,17 +990,17 @@ const Parser = struct {
             .code_block => |code| {
                 if (code.kind != .fenced or code.opening_line != cursor.line.start) {
                     try self.appendLine(container, cursor);
-                    self.node(container).span.end = cursor.line.end;
+                    self.node(container).span.end = contentLineEnd(cursor);
                 }
             },
             .html_block => |html| {
                 try self.appendLine(container, cursor);
-                self.node(container).span.end = cursor.line.end;
+                self.node(container).span.end = contentLineEnd(cursor);
                 if (html_scan.blockEnd(
                     html.kind,
                     cursor.source[cursor.first_nonspace..cursor.line.end],
                 )) {
-                    self.node(container).span.end = cursor.line.end;
+                    self.node(container).span.end = contentLineEnd(cursor);
                     try self.closeToParent(container);
                 }
             },
@@ -1113,11 +1175,17 @@ const Parser = struct {
         switch (self.node(index).data) {
             .paragraph => try self.finalizeParagraph(index),
             .list => self.finalizeList(index),
-            .code_block => |code| if (code.kind != .fenced) trimTrailingBlankLines(
-                &self.node(index).data.code_block.content,
-                self.source,
-                self.lines.items,
-            ),
+            .code_block => |code| if (code.kind != .fenced) {
+                const content = &self.node(index).data.code_block.content;
+                trimTrailingBlankLines(content, self.source, self.lines.items);
+                if (content.count != 0) {
+                    const last = self.lines.items[content.first + content.count - 1];
+                    self.node(index).span.end = last.end + last.ending;
+                }
+            },
+            .footnote_definition => |note| if (note.duplicate) {
+                self.node(index).data = .removed;
+            },
             else => {},
         }
         assert(self.current() == parent);
@@ -1224,6 +1292,8 @@ const Parser = struct {
         self.nodes.deinit(self.gpa);
         self.lines.deinit(self.gpa);
         self.stack.deinit(self.gpa);
+        self.cells.deinit(self.gpa);
+        self.cell_lines.deinit(self.gpa);
         self.* = undefined;
     }
 };
@@ -1266,6 +1336,7 @@ pub fn parse(
     parser.nodes = .empty;
     parser.lines = .empty;
     const references = parser.references;
+    const footnotes = parser.footnotes;
     parser.deinit();
     return .{
         .source = source,
@@ -1274,6 +1345,7 @@ pub fn parse(
         .nodes_allocation = nodes_allocation,
         .lines_allocation = lines_allocation,
         .references = references,
+        .footnotes = footnotes,
     };
 }
 
@@ -1296,7 +1368,7 @@ fn acceptsLines(data: Data) bool {
 
 fn canContain(parent: Data, child: Data) bool {
     return switch (parent) {
-        .document, .block_quote, .item => switch (child) {
+        .document, .block_quote, .item, .footnote_definition => switch (child) {
             .block_quote,
             .list,
             .paragraph,
@@ -1305,6 +1377,7 @@ fn canContain(parent: Data, child: Data) bool {
             .code_block,
             .html_block,
             .table,
+            .footnote_definition,
             => true,
             else => false,
         },
@@ -1323,6 +1396,12 @@ fn consumeBlockQuote(cursor: *Cursor) bool {
         cursor.advance(1, .columns);
     }
     return true;
+}
+
+/// The end of a content line includes its source line ending, so a newline
+/// event has the bytes that produced it.
+fn contentLineEnd(cursor: *const Cursor) u32 {
+    return cursor.line.end + cursor.line.endingLength();
 }
 
 fn fenceRun(line: []const u8, character: u8) u32 {
@@ -1451,13 +1530,15 @@ const CellRange = struct {
     end: u32,
 };
 
-fn splitRow(arena: Allocator, bytes: []const u8) Allocator.Error!?[]CellRange {
+fn splitRow(
+    arena: Allocator,
+    cells: *ArrayList(CellRange),
+    bytes: []const u8,
+) Allocator.Error!?[]const CellRange {
+    cells.clearRetainingCapacity();
     if (bytes.len == 0) return null;
     const trimmed = mem.trim(u8, bytes, " \t");
     if (trimmed.len == 1 and trimmed[0] == '|') return null;
-    var cells: ArrayList(CellRange) = .empty;
-    var owned = false;
-    defer if (!owned) cells.deinit(arena);
     var i: u32 = if (bytes[0] == '|') 1 else 0;
     var start = i;
     while (i < bytes.len) {
@@ -1466,7 +1547,7 @@ fn splitRow(arena: Allocator, bytes: []const u8) Allocator.Error!?[]CellRange {
             continue;
         }
         if (bytes[i] == '|') {
-            try appendCellRange(arena, &cells, bytes, start, i);
+            try appendCellRange(arena, cells, bytes, start, i);
             i += 1;
             start = i;
             continue;
@@ -1476,12 +1557,10 @@ fn splitRow(arena: Allocator, bytes: []const u8) Allocator.Error!?[]CellRange {
     const content_end = mem.trimEnd(u8, bytes, " \t").len;
     const trailing_pipe = content_end != 0 and bytes[content_end - 1] == '|';
     if (start < content_end or !trailing_pipe) {
-        try appendCellRange(arena, &cells, bytes, start, @intCast(content_end));
+        try appendCellRange(arena, cells, bytes, start, @intCast(content_end));
     }
     if (cells.items.len == 0) return null;
-    const result = try cells.toOwnedSlice(arena);
-    owned = true;
-    return result;
+    return cells.items;
 }
 
 fn appendCellRange(
@@ -1499,16 +1578,19 @@ fn appendCellRange(
     });
 }
 
-fn delimiterAlignments(arena: Allocator, line: []const u8) Allocator.Error!?[]Event.Alignment {
+fn delimiterAlignments(
+    arena: Allocator,
+    line: []const u8,
+    ranges: *ArrayList(CellRange),
+) Allocator.Error!?[]Event.Alignment {
     for (line) |c| {
         if (c != '|' and c != '-' and c != ':' and c != ' ' and c != '\t') return null;
     }
-    const ranges = try splitRow(arena, line) orelse return null;
-    defer arena.free(ranges);
-    const alignments = try arena.alloc(Event.Alignment, ranges.len);
+    const cells = try splitRow(arena, ranges, line) orelse return null;
+    const alignments = try arena.alloc(Event.Alignment, cells.len);
     var succeeded = false;
     defer if (!succeeded) arena.free(alignments);
-    for (ranges, alignments) |range, *alignment| {
+    for (cells, alignments) |range, *alignment| {
         const cell = line[range.start..range.end];
         if (cell.len == 0) return null;
         const left = cell[0] == ':';

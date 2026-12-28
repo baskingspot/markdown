@@ -91,6 +91,7 @@ fn parse(b: *testingx.B, source: []const u8) !void {
             &lists,
             b.blackBox(content),
             &tree.references,
+            &tree.footnotes,
             .full,
             &expanded,
             math.maxInt(u64),
