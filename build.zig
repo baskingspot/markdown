@@ -88,7 +88,13 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
         .imports = &.{.{ .name = "markdown", .module = mod }},
     });
-    const render_exe = b.addExecutable(.{ .name = "markdown-render", .root_module = render_mod });
-    const render_step = b.step("render", "Build the developer renderer as zig-out/bin/markdown-render");
+    const render_exe = b.addExecutable(.{
+        .name = "markdown-render",
+        .root_module = render_mod,
+    });
+    const render_step = b.step(
+        "render",
+        "Build the developer renderer as zig-out/bin/markdown-render",
+    );
     render_step.dependOn(&b.addInstallArtifact(render_exe, .{}).step);
 }
