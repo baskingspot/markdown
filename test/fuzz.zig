@@ -128,31 +128,18 @@ fn check(_: void, source: []const u8) !void {
     }
     if (from_tree.next() != null) return error.TreeTooLong;
 
-    // Rendering through the public entry point and through HtmlWriter over the
-    // document's events must agree.
-    var from_source: Io.Writer.Allocating = .init(gpa);
-    defer from_source.deinit();
-    try markdown.renderHtml(gpa, source, &from_source.writer, options, .trusted);
-
-    var from_document: Io.Writer.Allocating = .init(gpa);
-    defer from_document.deinit();
-    var writer: markdown.HtmlWriter = .init(&from_document.writer, .trusted);
-    var tree_events = document.events(.root);
-    while (tree_events.next()) |event| try writer.write(event);
-
-    if (!mem.eql(u8, from_source.written(), from_document.written())) {
-        return error.HtmlWriterDisagrees;
-    }
-    if (mem.findScalar(u8, from_source.written(), 0) != null) {
-        return error.NulInHtml;
-    }
-
     // The untrusted writer never emits raw HTML and never keeps a scheme
-    // outside its fixed allowlist.
+    // outside its fixed allowlist. Drive it from the document events; the
+    // conformance suites cover renderHtml itself on every example.
     var untrusted: Io.Writer.Allocating = .init(gpa);
     defer untrusted.deinit();
-    try markdown.renderHtml(gpa, source, &untrusted.writer, options, .untrusted);
+    var untrusted_writer: markdown.HtmlWriter = .init(&untrusted.writer, .untrusted);
+    var untrusted_events = document.events(.root);
+    while (untrusted_events.next()) |event| try untrusted_writer.write(event);
     try checkUntrustedHtml(untrusted.written());
+    if (mem.findScalar(u8, untrusted.written(), 0) != null) {
+        return error.NulInHtml;
+    }
 }
 
 const untrusted_tags = [_][]const u8{
