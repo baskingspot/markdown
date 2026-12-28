@@ -101,7 +101,12 @@ const nested_emphasis = blk: {
 
 fn check(_: void, source: []const u8) !void {
     errdefer std.debug.print("fuzz input: {f}\n", .{std.zig.fmtString(source)});
-    const gpa = testing.allocator;
+    // One arena per input: allocations are a bump, and a fresh reset keeps the
+    // 1M-run fuzz loop affordable while testing.allocator still owns the
+    // blocks. Tests exercise leak checking through the other suites.
+    var input_arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer input_arena.deinit();
+    const gpa = input_arena.allocator();
     const options: markdown.Parser.Options = .{ .extensions = .full };
 
     var first: markdown.Parser = try .init(gpa, source, options);
@@ -109,12 +114,8 @@ fn check(_: void, source: []const u8) !void {
     var second: markdown.Parser = try .init(gpa, source, options);
     defer second.deinit();
 
-    var event_arena: std.heap.ArenaAllocator = .init(gpa);
-    defer event_arena.deinit();
     var events: std.ArrayList(markdown.Event) = .empty;
-    defer events.deinit(gpa);
-
-    try checkStream(gpa, event_arena.allocator(), source, &first, &second, &events);
+    try checkStream(gpa, gpa, source, &first, &second, &events);
 
     // The document tree, when read back, gives the same event stream as the
     // parser did.
