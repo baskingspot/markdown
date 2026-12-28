@@ -86,15 +86,6 @@ KNOWN_DIVERGENCES = [
         "reason": "an xmpp resource allows @; cmark-gfm ends the xmpp autolink before it",
     },
     {
-        "name": "autolink-backslash-raw",
-        "mode": "gfm",
-        "input": "www.a.b\\\\\n",
-        "ours": "<p><a href=\"http://www.a.b%5C\">www.a.b\\</a></p>\n",
-        "oracle": "<p><a href=\"http://www.a.b%5C%5C\">www.a.b\\\\</a></p>\n",
-        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
-        "reason": "backslash escapes are decoded before an autolink literal is recognized; cmark-gfm keeps the raw source",
-    },
-    {
         "name": "protocol-autolink-span",
         "mode": "gfm",
         "input": "_mailto:a@b.c\n",
@@ -602,12 +593,13 @@ def classify_gfm(doc, ours, oracle):
         oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
         if ours_markup > oracle_markup:
             return "strikethrough-breaks-emphasis"
-    if _whole(doc, r"\[[^\]\n]*\]:[^\n]*(?:\n[^\n]+){1,3}\n?") and "<table>" in ours and "<table>" in oracle:
-        match = re.match(r"\[([^\]\n]*)\]:", doc)
-        if match is not None:
-            label = f"[{match.group(1)}]:"
-            if label in oracle and label not in ours:
-                return "refdef-before-table"
+    if _whole(doc, r"(?:[^\n]*\n)*\[[^\]\n]*\]:[^\n]*\n[^\n]+\n[^\n]+\n?"):
+        if "<table>" in ours and "<table>" in oracle:
+            match = re.search(r"^\[([^\]\n]*)\]:", doc, re.M)
+            if match is not None:
+                label = f"[{match.group(1)}]:"
+                if label in oracle and label not in ours:
+                    return "refdef-before-table"
     if _whole(doc, r"[^\n]+\n[|\-: \t]*-[|\-: \t]*\n[^\n]+\n[|\-: \t]*-[|\-: \t]*\n?"):
         if "<table>" in ours and "<table>" not in oracle:
             return "table-after-failed-delimiter"
