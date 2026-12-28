@@ -195,6 +195,11 @@ strings. That also keeps the block tree in memory. Measure it before a release.
 - A differential run against cmark 0.31.2 and cmark-gfm. Both are in the dev
   shell only. The examples do not cover much: the first review of the link and
   tag scanners found six wrong results that no example catches.
+- Two cmark-gfm results are named divergences, where the spec wins. Its
+  strikethrough scanner drops `_` emphasis that CommonMark 0.31.2 parses
+  (`d~_c_`); strikethrough is additive. It renders a link reference definition
+  line as a paragraph before a following table (`[A]:()()\n)||/\n--|-|-`);
+  CommonMark §4.7 consumes the definition.
 - Fuzzing over the stream's properties: nesting, span order and containment,
   complete table rows, equal streams for equal input, and `Document.events`
   equal to the parser's events.

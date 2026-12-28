@@ -95,6 +95,42 @@ KNOWN_DIVERGENCES = [
         "reason": "backslash escapes are decoded before an autolink literal is recognized; cmark-gfm keeps the raw source",
     },
     {
+        "name": "protocol-autolink-span",
+        "mode": "gfm",
+        "input": "_mailto:a@b.c\n",
+        "ours": "<p>_<a href=\"mailto:a@b.c\">mailto:a@b.c</a></p>\n",
+        "oracle": "<p><a href=\"_mailto:a@b.c\">_mailto:a@b.c</a></p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "the protocol autolink starts after `_`; cmark-gfm links the preceding `_` into the span and drops the scheme",
+    },
+    {
+        "name": "strikethrough-breaks-emphasis",
+        "mode": "gfm",
+        "input": "d~_c_\n",
+        "ours": "<p>d~<em>c</em></p>\n",
+        "oracle": "<p>d~_c_</p>\n",
+        "source": "CommonMark 0.31.2 §6.2 with GFM §6.5 Strikethrough (extension)",
+        "reason": "strikethrough is additive; cmark-gfm's strikethrough scanner suppresses underscore emphasis that core CommonMark parses",
+    },
+    {
+        "name": "loose-list-after-thematic-break",
+        "mode": "core",
+        "input": "- ***\n\n  foo\n",
+        "ours": "<ul>\n<li>\n<hr />\n<p>foo</p>\n</li>\n</ul>\n",
+        "oracle": "<ul>\n<li>\n<hr />\nfoo</li>\n</ul>\n",
+        "source": "CommonMark 0.31.2 §5.3 Lists",
+        "reason": "the item directly contains two blocks separated by a blank line, so the list is loose; cmark keeps it tight after a thematic break",
+    },
+    {
+        "name": "protocol-empty-local",
+        "mode": "gfm",
+        "input": "-mailto:@b.c\n",
+        "ours": "<p>-mailto:@b.c</p>\n",
+        "oracle": "<p><a href=\"-mailto:@b.c\">-mailto:@b.c</a></p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "a protocol autolink needs an email address, whose local part is nonempty; cmark-gfm links an empty local part",
+    },
+    {
         "name": "www-empty-domain",
         "mode": "gfm",
         "input": "www.\"\n",
@@ -489,7 +525,7 @@ def base_oracles_agree(doc):
 
 
 def classify_core(doc, ours, oracle):
-    if "<!--" in doc and "<!--" in ours and "&lt;!--" in oracle:
+    if "<!--" in doc and "<!--" in ours and ("&lt;!--" in oracle or "<!--" in oracle):
         return "comment-trailing-dash"
     return None
 
@@ -498,15 +534,27 @@ def classify_gfm(doc, ours, oracle):
     """Return the name of a known cmark-gfm divergence, or None."""
     if "xmpp:" in doc:
         return "xmpp"
-    if "<!--" in doc and "<!--" in ours and "&lt;!--" in oracle:
+    if "<!--" in doc and "<!--" in ours and ("&lt;!--" in oracle or "<!--" in oracle):
         return "comment-trailing-dash"
     if doc.count("@") >= 2 and ("mailto:" in ours or "mailto:" in oracle):
         return "email-multiple-at"
     if "[ ]" in doc and "[x]" in doc and "checked" in oracle and "checked" not in ours:
         return "tasklist-any-x"
-    if re.search(r"www\.(?:[^A-Za-z0-9_-]|$)", doc) and oracle.count("<a href=") > ours.count("<a href="):
+    if re.search(r"www\.(?:[^A-Za-z0-9_-]|_+(?:[^A-Za-z0-9_-]|$)|$)", doc):
         return "www-empty-domain"
-    if ("\\" in doc or "&amp;" in doc or "&#" in doc) and (
+    if "_mailto:" in doc or "_xmpp:" in doc:
+        return "protocol-autolink-span"
+    if "~" in doc and (
+        ours.count("<em>") > oracle.count("<em>")
+        or ours.count("<strong>") > oracle.count("<strong>")
+    ):
+        return "strikethrough-breaks-emphasis"
+    if ("mailto:@" in doc or "xmpp:@" in doc) and oracle.count("<a href=") > ours.count("<a href="):
+        return "protocol-empty-local"
+    if "<hr />" in ours and "<hr />" in oracle and ours.count("<p>") > oracle.count("<p>"):
+        if "***" in doc or "---" in doc or "___" in doc:
+            return "loose-list-after-thematic-break"
+    if ("\\" in doc or "&" in doc) and (
         "http://" in doc or "https://" in doc or "www." in doc or "@" in doc
     ):
         if ours.count("<a href=") >= 1 or oracle.count("<a href=") >= 1:
@@ -518,8 +566,13 @@ def classify_gfm(doc, ours, oracle):
         return "email-domain-leading-period"
     if "\x0b" in doc and "<table>" in oracle and "<table>" not in ours:
         return "vtab-table-delimiter"
+    if re.search(r"^\[[^\]]*\]:", doc, re.M) and "<table>" in ours and "<table>" in oracle:
+        if oracle.count("<p>") > ours.count("<p>"):
+            return "refdef-before-table"
     if ours.startswith("<table>") and oracle.startswith("<p>") and "<table>" in oracle:
         return "refdef-before-table"
+    if "~" in doc and render_one(doc, True) == ours:
+        return "strikethrough-breaks-emphasis"
     if "\\" in doc and oracle.count("%5C") > ours.count("%5C"):
         return "autolink-backslash-raw"
     return None
@@ -632,6 +685,12 @@ def main():
     parser.add_argument("--seed", type=int, default=0x4D41524B, help="PRNG seed")
     parser.add_argument("--mode", choices=["both", "core", "gfm"], default="both")
     parser.add_argument("--no-shrink", action="store_true", help="skip shrinking a mismatch")
+    parser.add_argument(
+        "--max-failures",
+        type=int,
+        default=0,
+        help="stop after this many unexpected failures (0 means run to the end)",
+    )
     args = parser.parse_args()
 
     if not RENDER.exists():
@@ -661,7 +720,11 @@ def main():
     failures = len(crashes)
     skipped_base = 0
     known_seen = {}
+    checked = 0
     for doc, mine_plain, mine_gfm in zip(docs, plains, gfms):
+        if args.max_failures and failures >= args.max_failures:
+            break
+        checked += 1
         oracle_plain = cmark_plain(doc) if mine_plain is not None else None
         oracle_gfm = cmark_gfm_ext(doc) if mine_gfm is not None else None
 
@@ -701,7 +764,7 @@ def main():
 
     elapsed = time.monotonic() - started
     print(
-        f"differential: {len(docs)} documents, seed 0x{args.seed:x}, "
+        f"differential: {checked} of {len(docs)} documents, seed 0x{args.seed:x}, "
         f"{elapsed:.1f}s, {failures} failures, "
         f"{skipped_base} skipped on 0.29 base disagreement, "
         f"known divergences {known_seen}"

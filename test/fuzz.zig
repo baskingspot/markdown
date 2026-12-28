@@ -46,6 +46,21 @@ test "document properties hold on the seed corpus" {
         "o@.o@ o@.o a@b.example a_b@c.d a@b..c http:// http://a http://&#9;foo",
         "|\\\\a@.c &gE;b@.e a\\_b@c.d a&amp;b@c.d a\\b@c.d",
         "a|b\n-|-\n~\n<!-----> <!-- foo---> <!--> <!--->",
+        "**foo*\n***foo***\n*foo***\n",
+        ">  <div>\n| a | b |\n|---|:-:|\n| 1 |\n```zig\nx\n```\n",
+        "&amp;x\\*y\n",
+        "&[]()&copy;\n&**b**&copy;\n&<g>&copy;\n",
+        "http://a_ http://a.b_ www.a.b_ http://a__ http://a_b\n",
+        "d~_c_\n**>d~*a** \n",
+        "-mailto:@b.c\n",
+        "- ***\n\n  foo\n",
+        "www.\" www.&\n",
+        "[a]: u\n---\n[a]: u\n-\n",
+        "b|\t\n--|-\n",
+        "本|| \n-:|-|\n",
+        ";|2\n-:|\n|\n",
+        "a  \t\nb\na\t  \nb\nfoo\n-\t\n",
+        "+ [X]\t\n\n+ \n",
     } });
 }
 
@@ -121,6 +136,120 @@ fn check(_: void, source: []const u8) !void {
     if (mem.findScalar(u8, from_source.written(), 0) != null) {
         return error.NulInHtml;
     }
+
+    // The untrusted writer never emits raw HTML and never keeps a scheme
+    // outside its fixed allowlist.
+    var untrusted: Io.Writer.Allocating = .init(gpa);
+    defer untrusted.deinit();
+    try markdown.renderHtml(gpa, source, &untrusted.writer, options, .untrusted);
+    try checkUntrustedHtml(untrusted.written());
+}
+
+const untrusted_tags = [_][]const u8{
+    "a",   "blockquote", "br",    "code",  "del", "em",    "h1",    "h2", "h3",
+    "h4",  "h5",         "h6",    "hr",    "img", "input", "li",    "ol", "p",
+    "pre", "strong",     "table", "tbody", "td",  "th",    "thead", "tr", "ul",
+};
+
+fn isUntrustedTag(name: []const u8) bool {
+    for (untrusted_tags) |tag| {
+        if (mem.eql(u8, tag, name)) return true;
+    }
+    return false;
+}
+
+fn isAllowedUrl(value: []const u8) bool {
+    const end = mem.findAny(u8, value, ":/?#") orelse return true;
+    if (value[end] != ':') return true;
+    const schemes = [_][]const u8{ "http", "https", "ftp", "mailto", "xmpp" };
+    for (schemes) |scheme| {
+        if (std.ascii.eqlIgnoreCase(value[0..end], scheme)) return true;
+    }
+    return false;
+}
+
+/// Every `<` in `.untrusted` output must open or close one of the writer's
+/// fixed tags, or be the raw-HTML-omitted comment. Every href and src must be
+/// empty, relative, or a known scheme.
+fn checkUntrustedHtml(html: []const u8) !void {
+    const omitted = "<!-- raw HTML omitted -->";
+    var i: usize = 0;
+    while (mem.findScalarPos(u8, html, i, '<')) |at| {
+        i = at;
+        if (mem.startsWith(u8, html[i..], omitted)) {
+            i += omitted.len;
+            continue;
+        }
+        i += 1;
+        const closing = i < html.len and html[i] == '/';
+        if (closing) i += 1;
+        const name_start = i;
+        while (i < html.len and std.ascii.isAlphanumeric(html[i])) i += 1;
+        if (!isUntrustedTag(html[name_start..i])) return error.UnexpectedTag;
+        if (closing) {
+            if (i >= html.len or html[i] != '>') return error.BadTag;
+            i += 1;
+            continue;
+        }
+        while (true) {
+            while (i < html.len and html[i] == ' ') i += 1;
+            if (i >= html.len) return error.BadTag;
+            if (html[i] == '>') {
+                i += 1;
+                break;
+            }
+            if (html[i] == '/' and i + 1 < html.len and html[i + 1] == '>') {
+                i += 2;
+                break;
+            }
+            const attr_start = i;
+            while (i < html.len and html[i] != '=' and html[i] != ' ' and
+                html[i] != '>' and html[i] != '/') i += 1;
+            const attr_name = html[attr_start..i];
+            if (attr_name.len == 0) return error.BadAttribute;
+            if (i >= html.len or html[i] != '=') return error.BadAttribute;
+            i += 1;
+            if (i >= html.len or (html[i] != '"' and html[i] != '\'')) {
+                return error.BadAttribute;
+            }
+            const quote = html[i];
+            i += 1;
+            const value_start = i;
+            while (i < html.len and html[i] != quote) i += 1;
+            if (i >= html.len) return error.BadAttribute;
+            const value = html[value_start..i];
+            i += 1;
+            if (mem.eql(u8, attr_name, "href") or mem.eql(u8, attr_name, "src")) {
+                if (!isAllowedUrl(value)) return error.UnknownScheme;
+            }
+        }
+    }
+}
+
+test "untrusted HTML checks reject unsafe writer options" {
+    const gpa = testing.allocator;
+    const source = "<script>alert(1)</script>\n[x](javascript:alert(1))\n";
+
+    var verbatim: Io.Writer.Allocating = .init(gpa);
+    defer verbatim.deinit();
+    try markdown.renderHtml(gpa, source, &verbatim.writer, .{}, .{
+        .raw_html = .verbatim,
+        .urls = .known_schemes,
+    });
+    try testing.expectError(error.UnexpectedTag, checkUntrustedHtml(verbatim.written()));
+
+    var any_url: Io.Writer.Allocating = .init(gpa);
+    defer any_url.deinit();
+    try markdown.renderHtml(gpa, source, &any_url.writer, .{}, .{
+        .raw_html = .omit,
+        .urls = .any,
+    });
+    try testing.expectError(error.UnknownScheme, checkUntrustedHtml(any_url.written()));
+
+    var safe: Io.Writer.Allocating = .init(gpa);
+    defer safe.deinit();
+    try markdown.renderHtml(gpa, source, &safe.writer, .{}, .untrusted);
+    try checkUntrustedHtml(safe.written());
 }
 
 const Frame = struct {
