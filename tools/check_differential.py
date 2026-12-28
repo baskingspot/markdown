@@ -252,6 +252,15 @@ KNOWN_DIVERGENCES = [
         "reason": "strikethrough requires a matching pair of tildes; cmark-gfm lets a single ~ use up the opener",
     },
     {
+        "name": "strikethrough-mismatched-run",
+        "mode": "gfm",
+        "input": "~~\\~~d~~\n",
+        "ours": "<p><del>~~d</del></p>\n",
+        "oracle": "<p>~~~~d~~</p>\n",
+        "source": "GFM 0.29-gfm §6.5 Strikethrough (extension)",
+        "reason": "a matching ~~ pair wraps an escaped tilde, a single tilde, and text; cmark-gfm breaks on the escaped tilde",
+    },
+    {
         "name": "autolink-domain-backslash",
         "mode": "gfm",
         "input": "http://a\\_b\n",
@@ -751,7 +760,7 @@ def classify_gfm(doc, ours, oracle):
         )
         if markup(ours) != markup(oracle):
             return "symbol-flanking"
-    if re.fullmatch(r"~~[^\r\n~]+~[^\r\n~]*~~\r?\n?", doc):
+    if re.fullmatch(r"~~[^\r\n]*~[^\r\n]*~~\r?\n?", doc):
         if "<del>" in ours and "<del>" not in oracle:
             return "strikethrough-mismatched-run"
     if re.fullmatch(r"[^<@]*", doc):
