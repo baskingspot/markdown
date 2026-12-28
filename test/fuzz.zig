@@ -94,6 +94,9 @@ test "document properties hold on the seed corpus" {
         "[^x]:\n        code\n\n    para\n\n[^x]\n",
         "[^unused]: unused\n\n[^bad\n\n\\[^a]\n\n[^a]: def\n",
         "$$\n\\text{Hello $x^2$}\n$$\n$\\text{Hello $x$ there!}$\n",
+        "a@b.c \x00 xmpp:a@b.c/r",
+        "a@b.c &amp; xmpp:a@b.c/r",
+        "a@b.c &amp; b@c.d",
     } });
 }
 

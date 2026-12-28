@@ -954,3 +954,58 @@ test "extensions: math and footnotes do not change unrelated GFM parsing" {
     defer gpa.free(extended);
     try testing.expectEqualStrings(plain, extended);
 }
+
+test "gfm: autolink spans stay exact after decoded NUL and entity runs" {
+    const gpa = testing.allocator;
+    const Case = struct {
+        source: []const u8,
+        links: []const markdown.Event.Span,
+        text_span: markdown.Event.Span,
+        text_data: []const u8,
+    };
+    const cases = [_]Case{
+        .{
+            .source = "a@b.c \x00 xmpp:a@b.c/r",
+            .links = &.{ .init(0, 5), .init(8, 20) },
+            .text_span = .init(5, 8),
+            .text_data = " \xef\xbf\xbd ",
+        },
+        .{
+            .source = "a@b.c &amp; xmpp:a@b.c/r",
+            .links = &.{ .init(0, 5), .init(12, 24) },
+            .text_span = .init(5, 12),
+            .text_data = " & ",
+        },
+        .{
+            .source = "a@b.c &amp; b@c.d",
+            .links = &.{ .init(0, 5), .init(12, 17) },
+            .text_span = .init(5, 12),
+            .text_data = " & ",
+        },
+    };
+    for (cases) |case| {
+        var parsed = try parse(gpa, case.source, markdown.gfm);
+        defer parsed.deinit();
+        var links: std.ArrayList(markdown.Event.Span) = .empty;
+        defer links.deinit(gpa);
+        var text_found = false;
+        for (parsed.events) |event| switch (event.data) {
+            .enter => |element| switch (element) {
+                .link => try links.append(gpa, event.span),
+                else => {},
+            },
+            .text => |bytes| if (event.span.start == case.text_span.start) {
+                try testing.expectEqual(case.text_span, event.span);
+                try testing.expectEqualStrings(case.text_data, bytes);
+                text_found = true;
+            },
+            else => {},
+        };
+        try testing.expectEqualSlices(markdown.Event.Span, case.links, links.items);
+        for (links.items) |span| {
+            try testing.expect(span.len() > 0);
+            try testing.expect(span.end <= case.source.len);
+        }
+        try testing.expect(text_found);
+    }
+}
