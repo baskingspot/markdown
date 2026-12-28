@@ -1,0 +1,219 @@
+//! The pull parser: CommonMark block structure first, then inline events over
+//! borrowed source. The parser owns only its arena; the caller owns the source.
+
+const std = @import("std");
+const ArrayList = std.ArrayList;
+const EnumSet = std.EnumSet;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const testing = std.testing;
+
+const block = @import("block.zig");
+const Event = @import("Event.zig");
+const link_scan = @import("link_scan.zig");
+const options = @import("options.zig");
+
+pub const Extension = options.Extension;
+
+const Parser = @This();
+pub const Options = struct {
+    extensions: EnumSet(Extension) = .full,
+};
+pub const InitError = Allocator.Error || error{SourceTooLong};
+
+arena: ArenaAllocator,
+tree: block.Tree,
+extensions: EnumSet(Extension),
+pending: ArrayList(Step),
+
+const Step = union(enum) {
+    enter: block.Index,
+    exit: Exit,
+    content: Content,
+
+    const Exit = struct {
+        index: block.Index,
+        element: Event.Element,
+    };
+
+    const Content = struct {
+        span: Event.Span,
+        data: Data,
+
+        const Data = union(enum) {
+            text: []const u8,
+            html: []const u8,
+        };
+    };
+};
+
+/// Run the block pass. Inline leaves are parsed on demand by `next`.
+pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitError!Parser {
+    var arena: ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const tree = try block.parse(arena.allocator(), source, parser_options.extensions);
+    var pending: ArrayList(Step) = .empty;
+    if (tree.node(.root).last_child != .none) {
+        try pending.append(arena.allocator(), .{ .enter = tree.node(.root).last_child });
+    }
+    return .{
+        .arena = arena,
+        .tree = tree,
+        .extensions = parser_options.extensions,
+        .pending = pending,
+    };
+}
+
+pub fn deinit(self: *Parser) void {
+    self.arena.deinit();
+    self.* = undefined;
+}
+
+/// Return the next event, or null after the document ends. Event slices stay
+/// valid until `deinit`; the source must stay alive and unchanged as well.
+pub fn next(self: *Parser) Allocator.Error!?Event {
+    while (self.pending.items.len != 0) {
+        const step = self.pending.pop().?;
+        switch (step) {
+            .content => |content| return .{
+                .span = content.span,
+                .data = switch (content.data) {
+                    .text => |text| .{ .text = text },
+                    .html => |html| .{ .html = html },
+                },
+            },
+            .exit => |exit| return .{
+                .span = self.tree.node(exit.index).span,
+                .data = .{ .exit = exit.element },
+            },
+            .enter => |index| {
+                if (self.tree.node(index).data == .removed) continue;
+                if (self.tree.node(index).previous_sibling != .none) {
+                    try self.pending.append(self.arena.allocator(), .{
+                        .enter = self.tree.node(index).previous_sibling,
+                    });
+                }
+                return try self.enter(index);
+            },
+        }
+    }
+    return null;
+}
+
+fn enter(self: *Parser, index: block.Index) Allocator.Error!Event {
+    const node = self.tree.node(index);
+    if (node.data == .thematic_break) {
+        return .{ .span = node.span, .data = .thematic_break };
+    }
+    const event_element = try self.element(index);
+    try self.pending.append(self.arena.allocator(), .{ .exit = .{
+        .index = index,
+        .element = event_element,
+    } });
+    if (node.last_child != .none) {
+        try self.pending.append(self.arena.allocator(), .{ .enter = node.last_child });
+    } else {
+        try self.queueLeaf(index);
+    }
+    return .{ .span = node.span, .data = .{ .enter = event_element } };
+}
+
+fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
+    switch (self.tree.node(index).data) {
+        .paragraph => |content| try self.queueText(content),
+        .heading => |heading| try self.queueText(heading.content),
+        .table_cell => |cell| try self.queueText(cell.content),
+        .code_block => |code| try self.queueCode(code.content, false),
+        .html_block => |html| try self.queueCode(html.content, true),
+        else => {},
+    }
+}
+
+fn queueText(self: *Parser, content: block.Content) Allocator.Error!void {
+    const bytes = mem.trimEnd(u8, content.slice(), " \t\n");
+    if (bytes.len == 0) return;
+    const end = content.start + @as(u32, @intCast(bytes.len));
+    try self.pending.append(self.arena.allocator(), .{ .content = .{
+        .span = content.span(content.start, end),
+        .data = .{ .text = bytes },
+    } });
+}
+
+fn queueCode(self: *Parser, content: block.Content, html: bool) Allocator.Error!void {
+    const bytes = content.slice();
+    if (bytes.len == 0) return;
+    const data: Step.Content.Data = if (html) .{ .html = bytes } else .{ .text = bytes };
+    try self.pending.append(self.arena.allocator(), .{ .content = .{
+        .span = content.span(content.start, content.end),
+        .data = data,
+    } });
+}
+
+fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
+    const node = self.tree.node(index);
+    return switch (node.data) {
+        .block_quote => .block_quote,
+        .list => |list| .{ .list = .{ .kind = list.kind, .spacing = list.spacing } },
+        .item => |item| .{ .list_item = .{ .task = item.task } },
+        .paragraph => .{ .paragraph = self.paragraphSpacing(index) },
+        .heading => |heading| .{ .heading = .{ .level = heading.level } },
+        .code_block => |code| .{ .code_block = try self.codeBlock(code) },
+        .html_block => .html_block,
+        .table => |table| .{ .table = .{ .alignments = table.alignments } },
+        .table_head => .table_head,
+        .table_body => .table_body,
+        .table_row => .table_row,
+        .table_cell => |cell| .{ .table_cell = .{
+            .kind = if (self.tree.node(node.parent).data == .table_head) .header else .data,
+            .alignment = self.tree.node(
+                self.tree.node(node.parent).parent,
+            ).data.table.alignments[cell.column],
+        } },
+        else => unreachable,
+    };
+}
+
+fn paragraphSpacing(self: *Parser, index: block.Index) Event.Spacing {
+    const item = self.tree.node(index).parent;
+    if (self.tree.node(item).data != .item) return .loose;
+    const list = self.tree.node(item).parent;
+    return self.tree.node(list).data.list.spacing;
+}
+
+fn codeBlock(self: *Parser, code: block.Code) Allocator.Error!Event.CodeBlock {
+    return switch (code.kind) {
+        .indented => .indented,
+        .fenced => blk: {
+            const raw = mem.trim(u8, code.info.slice(), " \t\n");
+            break :blk .{ .fenced = try link_scan.decode(self.arena.allocator(), raw) };
+        },
+    };
+}
+
+test "pull events nest and finish" {
+    var parser: Parser = try .init(testing.allocator, "# head\n\n- one\n- two\n", .{});
+    defer parser.deinit();
+    var depth: u32 = 0;
+    var events: u32 = 0;
+    while (try parser.next()) |event| {
+        events += 1;
+        switch (event.data) {
+            .enter => depth += 1,
+            .exit => depth -= 1,
+            else => {},
+        }
+    }
+    try testing.expectEqual(@as(u32, 0), depth);
+    try testing.expect(events > 10);
+    try testing.expectEqual(@as(?Event, null), try parser.next());
+}
+
+test "the parser can move after init" {
+    const original: Parser = try .init(testing.allocator, "text\n", .{});
+    var moved = original;
+    defer moved.deinit();
+    const first = (try moved.next()).?;
+    try testing.expect(first.data == .enter);
+    try testing.expect(first.data.enter == .paragraph);
+}

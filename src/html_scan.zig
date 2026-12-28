@@ -156,8 +156,9 @@ fn scanAttribute(input: []const u8, start: usize) ?usize {
     if (i >= input.len or !isAttributeStart(input[i])) return null;
     i += 1;
     while (i < input.len and isAttributeContinue(input[i])) i += 1;
+    const before_space = i;
     i = skipTagWhitespace(input, i) orelse return null;
-    if (i >= input.len or input[i] != '=') return i;
+    if (i >= input.len or input[i] != '=') return before_space;
     i += 1;
     i = skipTagWhitespace(input, i) orelse return null;
     if (i >= input.len) return null;
@@ -253,4 +254,10 @@ test "tag whitespace permits at most one line ending per gap" {
     const good = "<a\nx\n=\ny>";
     try testing.expectEqual(good.len, inlineTag(good, 0).?);
     try testing.expectEqual(@as(?usize, null), inlineTag("<a\n\nx>", 0));
+}
+
+test "attributes without values leave their following whitespace" {
+    const input = "<input disabled checked>";
+    try testing.expectEqual(input.len, inlineTag(input, 0).?);
+    try testing.expectEqual(@as(?u8, 7), blockStart(input));
 }
