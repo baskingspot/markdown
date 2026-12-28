@@ -313,27 +313,10 @@ fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
             .text => {
                 cursor.piece = .newline;
                 if (line.end == line.start) continue;
-                var bytes = try link_scan.replaceNul(
+                const bytes = try link_scan.replaceNul(
                     self.arena.allocator(),
                     self.tree.source[line.start..line.end],
                 );
-                if (line.newline and line.ending == 0) {
-                    // A line at end of file with no source ending still gets
-                    // the synthetic newline the output requires. There is no
-                    // source byte for a separate event's span, so it rides on
-                    // this line's event.
-                    const combined = try self.arena.allocator().alloc(u8, bytes.len + 1);
-                    @memcpy(combined[0..bytes.len], bytes);
-                    combined[bytes.len] = '\n';
-                    bytes = combined;
-                    cursor.first += 1;
-                    cursor.piece = .tab;
-                    try self.queueCodeContinuation(cursor);
-                    return .{
-                        .span = .init(line.start, line.end),
-                        .data = if (cursor.html) .{ .html = bytes } else .{ .text = bytes },
-                    };
-                }
                 try self.queueCodeContinuation(cursor);
                 return .{
                     .span = .init(line.start, line.end),
@@ -344,9 +327,8 @@ fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
                 cursor.first += 1;
                 cursor.piece = .tab;
                 if (!line.newline) continue;
-                const source_end = line.end + line.ending;
-                if (source_end == line.end) continue;
                 try self.queueCodeContinuation(cursor);
+                const source_end = line.end + line.ending;
                 return .{
                     .span = .init(
                         line.end,
