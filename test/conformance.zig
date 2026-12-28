@@ -577,6 +577,6 @@ test "targeted differential cases" {
     const fixture = @embedFile("extra.txt");
     var inventory = try load(testing.allocator, fixture);
     defer inventory.deinit();
-    try testing.expectEqual(@as(usize, 52), inventory.examples.len);
+    try testing.expectEqual(@as(usize, 53), inventory.examples.len);
     try runSuite(testing.allocator, .extra, fixture, "extra");
 }

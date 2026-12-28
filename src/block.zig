@@ -728,16 +728,15 @@ const Parser = struct {
             delimiter_line,
         ) orelse return false;
         defer self.gpa.free(candidate_alignments);
+        const header_text_len = header_content.bytes.len -
+            @as(usize, if (header_content.lines[0].newline) 1 else 0);
         const header_cells = try splitRow(
             self.gpa,
-            header_content.bytes[0 .. header_content.bytes.len - header_content.lines[0].ending],
+            header_content.bytes[0..header_text_len],
         ) orelse return false;
         defer self.gpa.free(header_cells);
         if (header_cells.len != candidate_alignments.len) return false;
-        const table_span = header_content.span(
-            0,
-            @intCast(header_content.bytes.len - header_content.lines[0].ending),
-        );
+        const table_span = header_content.span(0, @intCast(header_text_len));
         var cell_lines: ArrayList(Line) = .empty;
         defer cell_lines.deinit(self.gpa);
         for (header_cells) |range| {

@@ -417,3 +417,24 @@ http://a.b/_
 <p><a href="http://a.b/">http://a.b/</a>_</p>
 ````````````````````````````````
 
+```````````````````````````````` example
+a|b
+-|-
+c|d
+.
+<table>
+<thead>
+<tr>
+<th>a</th>
+<th>b</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>c</td>
+<td>d</td>
+</tr>
+</tbody>
+</table>
+````````````````````````````````
+
