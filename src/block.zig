@@ -112,18 +112,8 @@ pub const Code = struct {
 };
 
 pub const Html = struct {
-    kind: Kind,
+    kind: html_scan.BlockKind,
     content: Content,
-
-    pub const Kind = enum(u8) {
-        raw_text = 1,
-        comment = 2,
-        processing_instruction = 3,
-        declaration = 4,
-        cdata = 5,
-        block_name = 6,
-        complete_tag = 7,
-    };
 };
 
 pub const Table = struct {
@@ -247,6 +237,7 @@ pub const Content = struct {
             index -= 1;
             const segment = self.segments.items[index];
             if (segment.buffer_offset > offset) continue;
+            if (end and segment.buffer_offset == offset and index > 0) continue;
             const next_offset = if (index + 1 < self.segments.items.len)
                 self.segments.items[index + 1].buffer_offset
             else
@@ -633,9 +624,9 @@ const Parser = struct {
     fn startHtml(self: *Parser, container: *Index, cursor: *Cursor) Allocator.Error!bool {
         const line = cursor.source[cursor.first_nonspace..cursor.line.end];
         const kind = html_scan.blockStart(line) orelse return false;
-        if (kind == 7 and self.node(container.*).data == .paragraph) return false;
+        if (kind == .complete_tag and self.node(container.*).data == .paragraph) return false;
         container.* = try self.addChild(container.*, .{ .html_block = .{
-            .kind = @fromBackingInt(@intCast(kind)),
+            .kind = kind,
             .content = .{},
         } }, cursor.first_nonspace);
         return true;
@@ -652,12 +643,12 @@ const Parser = struct {
             cursor.source[cursor.first_nonspace..cursor.line.end],
         ) orelse return false;
         const index = container.*;
-        const content = self.node(index).data.paragraph;
         try self.closeToParent(index);
         if (self.node(index).data == .removed) {
             container.* = self.current();
             return false;
         }
+        const content = self.node(index).data.paragraph;
         self.node(index).data = .{ .heading = .{ .level = level, .content = content } };
         self.node(index).span.end = cursor.line.end;
         cursor.offset = cursor.line.end;
@@ -706,6 +697,7 @@ const Parser = struct {
     }
 
     fn startTableHeader(self: *Parser, container: *Index, cursor: *Cursor) Allocator.Error!bool {
+        if (cursor.indent >= 4) return false;
         const paragraph_index = container.*;
         const content = self.node(paragraph_index).data.paragraph;
         if (content.end == content.start) return false;
@@ -915,12 +907,14 @@ const Parser = struct {
                         self.arena,
                         cursor,
                     );
+                    self.node(container).span.end = cursor.line.end;
                 }
             },
             .html_block => |html| {
                 try self.node(container).data.html_block.content.appendLine(self.arena, cursor);
+                self.node(container).span.end = cursor.line.end;
                 if (html_scan.blockEnd(
-                    @backingInt(html.kind),
+                    html.kind,
                     cursor.source[cursor.first_nonspace..cursor.line.end],
                 )) {
                     self.node(container).span.end = cursor.line.end;
@@ -940,7 +934,11 @@ const Parser = struct {
                     try self.node(container).data.heading.content.appendLine(self.arena, &copy);
                 }
             },
-            .paragraph => try self.node(container).data.paragraph.appendLine(self.arena, cursor),
+            .paragraph => {
+                cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
+                try self.node(container).data.paragraph.appendLine(self.arena, cursor);
+                self.node(container).span.end = cursor.line.end;
+            },
             .thematic_break, .table, .table_head, .table_body, .table_row, .table_cell => {},
             else => if (!cursor.blank) {
                 const paragraph = try self.addChild(
@@ -948,10 +946,10 @@ const Parser = struct {
                     .{ .paragraph = .{} },
                     cursor.first_nonspace,
                 );
+                cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
                 try self.node(paragraph).data.paragraph.appendLine(self.arena, cursor);
             },
         }
-        self.node(container).span.end = cursor.line.end;
     }
 
     fn markBlankLines(self: *Parser, container: Index, cursor: *Cursor) void {

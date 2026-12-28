@@ -249,6 +249,33 @@ pub fn normalizeLabel(arena: Allocator, raw: []const u8) Allocator.Error![]const
 /// Resolve backslash escapes, character references, and NUL in one allocated
 /// byte string. The input can be a destination, title, info string, or text.
 pub fn decode(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    return decodeWithEscapes(arena, raw, true);
+}
+
+/// Resolve character references and NUL without treating backslashes specially.
+pub fn decodeEntities(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    return decodeWithEscapes(arena, raw, false);
+}
+
+/// Replace NUL without changing any other byte, including entity spelling.
+pub fn replaceNul(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    var out: ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, raw.len);
+    for (raw) |c| {
+        if (c == 0) {
+            try out.appendSlice(arena, unicode.replacement_character_utf8[0..]);
+        } else {
+            try out.append(arena, c);
+        }
+    }
+    return out.items;
+}
+
+fn decodeWithEscapes(
+    arena: Allocator,
+    raw: []const u8,
+    escapes: bool,
+) Allocator.Error![]const u8 {
     var out: ArrayList(u8) = .empty;
     try out.ensureTotalCapacity(arena, raw.len);
     var i: usize = 0;
@@ -258,7 +285,7 @@ pub fn decode(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
             i += 1;
             continue;
         }
-        if (raw[i] == '\\' and i + 1 < raw.len and isEscapable(raw[i + 1])) {
+        if (escapes and raw[i] == '\\' and i + 1 < raw.len and isEscapable(raw[i + 1])) {
             try out.append(arena, raw[i + 1]);
             i += 2;
             continue;
@@ -360,8 +387,11 @@ test "destinations balance parentheses" {
 test "decode entities escapes and NUL" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const decoded = try decode(arena.allocator(), "&copy; &#x1f600; \\* \x00");
-    try testing.expectEqualStrings("© 😀 * \u{fffd}", decoded);
+    const decoded = try decode(
+        arena.allocator(),
+        "&copy; &ClockwiseContourIntegral; &#x1f600; \\* \x00",
+    );
+    try testing.expectEqualStrings("© ∲ 😀 * \u{fffd}", decoded);
 }
 
 test "link labels need non-whitespace" {

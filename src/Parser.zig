@@ -11,6 +11,7 @@ const testing = std.testing;
 
 const block = @import("block.zig");
 const Event = @import("Event.zig");
+const inline_parser = @import("inline.zig");
 const link_scan = @import("link_scan.zig");
 const options = @import("options.zig");
 
@@ -22,14 +23,18 @@ pub const Options = struct {
 };
 pub const InitError = Allocator.Error || error{SourceTooLong};
 
+gpa: Allocator,
 arena: ArenaAllocator,
 tree: block.Tree,
 extensions: EnumSet(Extension),
 pending: ArrayList(Step),
+reference_expansion: u64,
+reference_expansion_limit: u64,
 
 const Step = union(enum) {
     enter: block.Index,
     exit: Exit,
+    event: Event,
     content: Content,
 
     const Exit = struct {
@@ -58,10 +63,13 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
         try pending.append(arena.allocator(), .{ .enter = tree.node(.root).first_child });
     }
     return .{
+        .gpa = gpa,
         .arena = arena,
         .tree = tree,
         .extensions = parser_options.extensions,
         .pending = pending,
+        .reference_expansion = 0,
+        .reference_expansion_limit = @max(100000, source.len),
     };
 }
 
@@ -76,6 +84,7 @@ pub fn next(self: *Parser) Allocator.Error!?Event {
     while (self.pending.items.len != 0) {
         const step = self.pending.pop().?;
         switch (step) {
+            .event => |event| return event,
             .content => |content| return .{
                 .span = content.span,
                 .data = switch (content.data) {
@@ -131,21 +140,29 @@ fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
 }
 
 fn queueText(self: *Parser, content: block.Content) Allocator.Error!void {
-    const bytes = mem.trimEnd(u8, content.slice(), " \t\n");
-    if (bytes.len == 0) return;
-    const end = content.start + @as(u32, @intCast(bytes.len));
-    try self.pending.append(self.arena.allocator(), .{ .content = .{
-        .span = content.span(content.start, end),
-        .data = .{ .text = bytes },
-    } });
+    const events = try inline_parser.parse(
+        self.gpa,
+        self.arena.allocator(),
+        content,
+        &self.tree.references,
+        self.extensions,
+        &self.reference_expansion,
+        self.reference_expansion_limit,
+    );
+    var index = events.len;
+    while (index != 0) {
+        index -= 1;
+        try self.pending.append(self.arena.allocator(), .{ .event = events[index] });
+    }
 }
 
 fn queueCode(self: *Parser, content: block.Content, html: bool) Allocator.Error!void {
-    const bytes = content.slice();
+    const bytes = try link_scan.replaceNul(self.arena.allocator(), content.slice());
     if (bytes.len == 0) return;
     const data: Step.Content.Data = if (html) .{ .html = bytes } else .{ .text = bytes };
+    const span_end = content.end - @as(u32, if (bytes[bytes.len - 1] == '\n') 1 else 0);
     try self.pending.append(self.arena.allocator(), .{ .content = .{
-        .span = content.span(content.start, content.end),
+        .span = content.span(content.start, span_end),
         .data = data,
     } });
 }
@@ -170,7 +187,7 @@ fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
             else
                 .data,
             .alignment = self.tree.node(
-                self.tree.node(node.parent).parent,
+                self.tree.node(self.tree.node(node.parent).parent).parent,
             ).data.table.alignments[cell.column],
         } },
         else => unreachable,
@@ -231,7 +248,7 @@ test "siblings stay in source order at every depth" {
             try testing.expect(!saw_two);
             saw_one = true;
         }
-        if (event.data == .text and mem.eql(u8, event.data.text, "two `c`")) saw_two = true;
+        if (event.data == .text and mem.eql(u8, event.data.text, "two ")) saw_two = true;
         last = event;
     }
     try testing.expect(saw_quote);

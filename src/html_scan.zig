@@ -11,33 +11,51 @@ pub const OpenTag = struct {
     name: []const u8,
 };
 
+/// The seven HTML block start conditions in CommonMark 0.31.2, section 4.6.
+pub const BlockKind = enum(u8) {
+    /// `<pre`, `<script`, `<style`, or `<textarea`; ends at its closing tag.
+    raw_text = 1,
+    /// `<!--`; ends at `-->`.
+    comment = 2,
+    /// `<?`; ends at `?>`.
+    processing_instruction = 3,
+    /// `<!` and an ASCII letter; ends at `>`.
+    declaration = 4,
+    /// `<![CDATA[`; ends at `]]>`.
+    cdata = 5,
+    /// A block-level tag name; ends at a blank line.
+    block_name = 6,
+    /// One complete open or closing tag; ends at a blank line.
+    complete_tag = 7,
+};
+
 /// Return the HTML block type that starts at the first non-space of a line.
 /// Type 7 is returned too; the block parser decides whether it may interrupt
 /// the current paragraph.
-pub fn blockStart(line: []const u8) ?u8 {
+pub fn blockStart(line: []const u8) ?BlockKind {
     if (line.len == 0 or line[0] != '<') return null;
-    if (startsSpecial(line)) return 1;
-    if (mem.startsWith(u8, line, "<!--")) return 2;
-    if (mem.startsWith(u8, line, "<?")) return 3;
-    if (line.len >= 3 and line[1] == '!' and ascii.isAlphabetic(line[2])) return 4;
-    if (mem.startsWith(u8, line, "<![CDATA[")) return 5;
-    if (startsBlockName(line)) return 6;
-    if (completeTagLine(line)) return 7;
+    if (startsSpecial(line)) return .raw_text;
+    if (mem.startsWith(u8, line, "<!--")) return .comment;
+    if (mem.startsWith(u8, line, "<?")) return .processing_instruction;
+    if (line.len >= 3 and line[1] == '!' and ascii.isAlphabetic(line[2])) return .declaration;
+    if (mem.startsWith(u8, line, "<![CDATA[")) return .cdata;
+    if (startsBlockName(line)) return .block_name;
+    if (completeTagLine(line)) return .complete_tag;
     return null;
 }
 
 /// Whether a line meets the immediate end condition for types 1 through 5.
 /// Types 6 and 7 end at a blank line, which the block parser handles.
-pub fn blockEnd(kind: u8, line: []const u8) bool {
+pub fn blockEnd(kind: BlockKind, line: []const u8) bool {
     return switch (kind) {
-        1 => containsIgnoreCase(line, "</pre>") or
+        .raw_text => containsIgnoreCase(line, "</pre>") or
             containsIgnoreCase(line, "</script>") or
             containsIgnoreCase(line, "</style>") or
             containsIgnoreCase(line, "</textarea>"),
-        2 => mem.find(u8, line, "-->") != null,
-        3 => mem.find(u8, line, "?>") != null,
-        4 => mem.findScalar(u8, line, '>') != null,
-        5 => mem.find(u8, line, "]]>") != null,
+        .comment => mem.find(u8, line, "-->") != null,
+        .processing_instruction => mem.find(u8, line, "?>") != null,
+        .declaration => mem.findScalar(u8, line, '>') != null,
+        .cdata => mem.find(u8, line, "]]>") != null,
         else => false,
     };
 }
@@ -233,13 +251,13 @@ const block_names = [_][]const u8{
 };
 
 test "HTML block starts follow CommonMark 0.31.2" {
-    try testing.expectEqual(@as(?u8, 1), blockStart("<TEXTAREA>"));
-    try testing.expectEqual(@as(?u8, 4), blockStart("<!doctype html>"));
-    try testing.expectEqual(@as(?u8, 6), blockStart("<search>"));
-    try testing.expectEqual(@as(?u8, 7), blockStart("<source>"));
-    try testing.expectEqual(@as(?u8, 7), blockStart("<x-tag a='b'>  "));
-    try testing.expectEqual(@as(?u8, 1), blockStart("<pre>"));
-    try testing.expectEqual(@as(?u8, 7), blockStart("<prex>"));
+    try testing.expectEqual(@as(?BlockKind, .raw_text), blockStart("<TEXTAREA>"));
+    try testing.expectEqual(@as(?BlockKind, .declaration), blockStart("<!doctype html>"));
+    try testing.expectEqual(@as(?BlockKind, .block_name), blockStart("<search>"));
+    try testing.expectEqual(@as(?BlockKind, .complete_tag), blockStart("<source>"));
+    try testing.expectEqual(@as(?BlockKind, .complete_tag), blockStart("<x-tag a='b'>  "));
+    try testing.expectEqual(@as(?BlockKind, .raw_text), blockStart("<pre>"));
+    try testing.expectEqual(@as(?BlockKind, .complete_tag), blockStart("<prex>"));
 }
 
 test "raw HTML tags stay opaque spans" {
@@ -259,5 +277,5 @@ test "tag whitespace permits at most one line ending per gap" {
 test "attributes without values leave their following whitespace" {
     const input = "<input disabled checked>";
     try testing.expectEqual(input.len, inlineTag(input, 0).?);
-    try testing.expectEqual(@as(?u8, 7), blockStart(input));
+    try testing.expectEqual(@as(?BlockKind, .complete_tag), blockStart(input));
 }
