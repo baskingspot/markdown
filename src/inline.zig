@@ -1000,11 +1000,6 @@ const Parser = struct {
         if (!ascii.eqlIgnoreCase(scheme, "http") and
             !ascii.eqlIgnoreCase(scheme, "https") and
             !ascii.eqlIgnoreCase(scheme, "ftp")) return null;
-        if (start + 3 < self.end and input[start + 3] == '\\') {
-            _ = try self.append(.{ .text = input[start .. start + 3] }, start, start + 3, 0);
-            _ = try self.append(.{ .decoded_text = "\\" }, start + 3, start + 4, 0);
-            return start + 4;
-        }
         const domain = checkDomain(input, start + 3, self.end, true);
         if (domain == 0) return null;
         return self.finishExtended(scheme_start, start + 3, start + 3 + domain, .url);
@@ -1021,10 +1016,8 @@ const Parser = struct {
     ) Allocator.Error!?u32 {
         if (domain_end > self.end or domain_end <= start) return null;
         var end = domain_end;
-        if (domain_end >= self.end or self.content.bytes[domain_end] != '\\') {
-            while (end < self.end and !isAsciiWhitespace(self.content.bytes[end]) and
-                self.content.bytes[end] != '<') end += 1;
-        }
+        while (end < self.end and !isAsciiWhitespace(self.content.bytes[end]) and
+            self.content.bytes[end] != '<') end += 1;
         end = autolinkDelim(self.content.bytes, start, end);
         if (end <= start or (kind == .url and end <= domain_start)) return null;
         if (kind != .www and self.node(0).last_child != none) {
@@ -1045,10 +1038,6 @@ const Parser = struct {
         } } }, start, end, 0);
         const label = try link_scan.decodeEntities(self.arena, raw);
         _ = try self.append(.{ .decoded_text = label }, start, end, link);
-        if (domain_end < self.end and self.content.bytes[domain_end] == '\\') {
-            _ = try self.append(.{ .decoded_text = "\\" }, domain_end, domain_end + 1, 0);
-            return domain_end + 1;
-        }
         return end;
     }
 
