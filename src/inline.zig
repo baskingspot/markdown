@@ -79,11 +79,13 @@ const Parser = struct {
     extensions: EnumSet(options.Extension),
     expanded: *u64,
     expansion_limit: u64,
+    table_cell: bool,
     nodes: ArrayList(Node) = .empty,
     delimiters: ArrayList(Delimiter) = .empty,
     brackets: ArrayList(Bracket) = .empty,
     last_delimiter: u32 = none,
     last_bracket: u32 = none,
+    no_link_openers: bool = true,
     failed_backticks: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     backticks_scanned: bool = false,
     html_skip: EnumSet(HtmlSkip) = .empty,
@@ -124,7 +126,7 @@ const Parser = struct {
     }
 
     fn parseOne(self: *Parser, position: u32) Allocator.Error!u32 {
-        const c = self.content.bytes.items[position];
+        const c = self.content.bytes[position];
         return switch (c) {
             '\n', '\r' => self.parseNewline(position),
             '`' => self.parseCodeSpan(position),
@@ -136,7 +138,7 @@ const Parser = struct {
             else
                 self.parseText(position),
             '[' => self.parseOpenBracket(position, false),
-            '!' => if (position + 1 < self.end and self.content.bytes.items[position + 1] == '[')
+            '!' => if (position + 1 < self.end and self.content.bytes[position + 1] == '[')
                 self.parseOpenBracket(position, true)
             else
                 self.parseText(position),
@@ -153,8 +155,8 @@ const Parser = struct {
 
     fn parseText(self: *Parser, start: u32) Allocator.Error!u32 {
         var end = start + 1;
-        while (end < self.end and !self.isSpecial(self.content.bytes.items[end])) end += 1;
-        const raw = self.content.bytes.items[start..end];
+        while (end < self.end and !self.isSpecial(self.content.bytes[end])) end += 1;
+        const raw = self.content.bytes[start..end];
         if (self.node(0).last_child != none) {
             const previous = self.node(0).last_child;
             if ((self.node(previous).role == .ordinary or self.node(previous).role == .decoded) and
@@ -162,7 +164,7 @@ const Parser = struct {
             {
                 if (self.node(previous).role == .ordinary) {
                     self.node(previous).data.text =
-                        self.content.bytes.items[self.node(previous).start..end];
+                        self.content.bytes[self.node(previous).start..end];
                 } else {
                     self.node(previous).data.text = try self.arena.print("{s}{s}", .{
                         self.node(previous).data.text,
@@ -179,7 +181,7 @@ const Parser = struct {
     }
 
     fn parseEntity(self: *Parser, start: u32) Allocator.Error!u32 {
-        const input = self.content.bytes.items;
+        const input = self.content.bytes;
         const numeric = start + 1 < self.end and input[start + 1] == '#';
         const limit: u32 = if (numeric) 10 else 34;
         var end = start + 1;
@@ -230,7 +232,7 @@ const Parser = struct {
         _ = try self.append(if (spaces >= 2) .hard_break else .soft_break, start, start + 1, 0);
         var end = start + 1;
         while (end < self.end and
-            (self.content.bytes.items[end] == ' ' or self.content.bytes.items[end] == '\t'))
+            (self.content.bytes[end] == ' ' or self.content.bytes[end] == '\t'))
         {
             end += 1;
         }
@@ -239,14 +241,14 @@ const Parser = struct {
 
     fn parseBackslash(self: *Parser, start: u32) Allocator.Error!u32 {
         if (start + 1 < self.end) {
-            const next = self.content.bytes.items[start + 1];
+            const next = self.content.bytes[start + 1];
             if (next == '\n' or next == '\r') {
                 _ = try self.append(.hard_break, start, start + 2, 0);
                 return start + 2;
             }
             if (link_scan.isEscapable(next)) {
                 const decoded_node = try self.append(
-                    .{ .text = self.content.bytes.items[start + 1 .. start + 2] },
+                    .{ .text = self.content.bytes[start + 1 .. start + 2] },
                     start,
                     start + 2,
                     0,
@@ -260,12 +262,12 @@ const Parser = struct {
     }
 
     fn parseCodeSpan(self: *Parser, start: u32) Allocator.Error!u32 {
-        const run = runLength(self.content.bytes.items, start, self.end, '`');
+        const run = runLength(self.content.bytes, start, self.end, '`');
         const content_start = start + run;
         const close = try self.findBacktickClose(content_start, run);
         if (close == none) {
             _ = try self.append(
-                .{ .text = self.content.bytes.items[start..content_start] },
+                .{ .text = self.content.bytes[start..content_start] },
                 start,
                 content_start,
                 0,
@@ -289,11 +291,11 @@ const Parser = struct {
         }
         var i = start;
         while (i < self.end) {
-            if (self.content.bytes.items[i] != '`') {
+            if (self.content.bytes[i] != '`') {
                 i += 1;
                 continue;
             }
-            const length = runLength(self.content.bytes.items, i, self.end, '`');
+            const length = runLength(self.content.bytes, i, self.end, '`');
             try self.failed_backticks.put(self.scratch, length, i);
             if (length == run) return i + run;
             i += length;
@@ -304,8 +306,13 @@ const Parser = struct {
 
     fn normalizeCode(self: *Parser, start: u32, end: u32) Allocator.Error![]const u8 {
         var out: ArrayList(u8) = .empty;
-        for (self.content.bytes.items[start..end]) |c| {
+        var previous_backslash = false;
+        for (self.content.bytes[start..end]) |c| {
+            if (self.table_cell and c == '|' and previous_backslash and out.items.len != 0) {
+                _ = out.pop();
+            }
             try out.append(self.arena, if (c == '\n' or c == '\r') ' ' else c);
+            previous_backslash = c == '\\';
         }
         var all_space = true;
         for (out.items) |c| if (c != ' ') {
@@ -326,7 +333,7 @@ const Parser = struct {
             _ = try self.append(.{ .text = "<" }, start, start + 1, 0);
             return start + 1;
         }
-        const input = self.content.bytes.items[0..self.end];
+        const input = self.content.bytes[0..self.end];
         if (html_scan.inlineTag(input, start)) |end| {
             const tag_end: u32 = @intCast(end);
             const element = try self.append(.{ .element = .html_inline }, start, tag_end, 0);
@@ -340,7 +347,7 @@ const Parser = struct {
     }
 
     fn parseAngleAutolink(self: *Parser, start: u32) Allocator.Error!?u32 {
-        const input = self.content.bytes.items;
+        const input = self.content.bytes;
         var end = start + 1;
         while (end < self.end) : (end += 1) {
             const c = input[end];
@@ -364,7 +371,7 @@ const Parser = struct {
     }
 
     fn skipHtml(self: *Parser, start: u32) bool {
-        const input = self.content.bytes.items;
+        const input = self.content.bytes;
         if (mem.startsWith(u8, input[start..], "<!--")) return self.html_skip.contains(.comment);
         if (mem.startsWith(u8, input[start..], "<![CDATA[")) return self.html_skip.contains(.cdata);
         if (mem.startsWith(u8, input[start..], "<?")) {
@@ -379,7 +386,7 @@ const Parser = struct {
     }
 
     fn rememberHtmlFailure(self: *Parser, start: u32) void {
-        const input = self.content.bytes.items;
+        const input = self.content.bytes;
         if (mem.startsWith(u8, input[start..], "<!--")) {
             self.html_skip.insert(.comment);
         } else if (mem.startsWith(u8, input[start..], "<![CDATA[")) {
@@ -394,10 +401,10 @@ const Parser = struct {
     }
 
     fn parseDelimiter(self: *Parser, start: u32) Allocator.Error!u32 {
-        const character = self.content.bytes.items[start];
-        const run = runLength(self.content.bytes.items, start, self.end, character);
+        const character = self.content.bytes[start];
+        const run = runLength(self.content.bytes, start, self.end, character);
         const flank = self.flanking(start, run, character);
-        const text = self.content.bytes.items[start .. start + run];
+        const text = self.content.bytes[start .. start + run];
         const delimiter_node = try self.append(.{ .text = text }, start, start + run, 0);
         const eligible = character != '~' or run <= 2;
         if (eligible and (flank.can_open or flank.can_close)) {
@@ -430,13 +437,13 @@ const Parser = struct {
     fn characterBefore(self: *Parser, start: u32) CharacterClass {
         if (start == self.content.start) return .{ .whitespace = true, .punctuation = false };
         var at = start - 1;
-        while (at > self.content.start and (self.content.bytes.items[at] >> 6) == 2) at -= 1;
-        return classify(self.content.bytes.items[at..start]);
+        while (at > self.content.start and (self.content.bytes[at] >> 6) == 2) at -= 1;
+        return classify(self.content.bytes[at..start]);
     }
 
     fn characterAfter(self: *Parser, start: u32) CharacterClass {
         if (start >= self.end) return .{ .whitespace = true, .punctuation = false };
-        return classify(self.content.bytes.items[start..self.end]);
+        return classify(self.content.bytes[start..self.end]);
     }
 
     fn pushDelimiter(
@@ -618,7 +625,7 @@ const Parser = struct {
     fn parseOpenBracket(self: *Parser, start: u32, image: bool) Allocator.Error!u32 {
         const length: u32 = if (image) 2 else 1;
         const bracket_node = try self.append(
-            .{ .text = self.content.bytes.items[start .. start + length] },
+            .{ .text = self.content.bytes[start .. start + length] },
             start,
             start + length,
             0,
@@ -640,6 +647,7 @@ const Parser = struct {
             .in_link = inherited_link or !image,
             .in_image = inherited_image or image,
         });
+        if (!image) self.no_link_openers = false;
         self.last_bracket = index;
         return start + length;
     }
@@ -650,6 +658,11 @@ const Parser = struct {
             return start + 1;
         }
         const opener = self.last_bracket;
+        if (!self.bracket(opener).image and self.no_link_openers) {
+            self.popBracket();
+            _ = try self.append(.{ .text = "]" }, start, start + 1, 0);
+            return start + 1;
+        }
         if (!self.bracket(opener).active) {
             self.popBracket();
             _ = try self.append(.{ .text = "]" }, start, start + 1, 0);
@@ -673,23 +686,23 @@ const Parser = struct {
 
     fn parseLinkSuffix(self: *Parser, opener: u32, close: u32) Allocator.Error!?LinkSuffix {
         const after = close + 1;
-        if (after < self.end and self.content.bytes.items[after] == '(') {
+        if (after < self.end and self.content.bytes[after] == '(') {
             if (try self.parseInlineDestination(after)) |suffix| return suffix;
         }
         var label_end = after;
         var raw_label: ?[]const u8 = null;
-        if (after + 1 < self.end and self.content.bytes.items[after] == '[' and
-            self.content.bytes.items[after + 1] == ']')
+        if (after + 1 < self.end and self.content.bytes[after] == '[' and
+            self.content.bytes[after + 1] == ']')
         {
             raw_label = "";
             label_end = after + 2;
-        } else if (link_scan.label(self.content.bytes.items[0..self.end], after)) |label| {
+        } else if (link_scan.label(self.content.bytes[0..self.end], after)) |label| {
             label_end = @intCast(label.end);
             raw_label = label.raw;
         }
         const shortcut = raw_label == null;
         if ((raw_label == null or raw_label.?.len == 0) and !self.bracket(opener).bracket_after) {
-            raw_label = self.content.bytes.items[self.bracket(opener).position..close];
+            raw_label = self.content.bytes[self.bracket(opener).position..close];
             if (shortcut) label_end = after;
         }
         const raw = raw_label orelse return null;
@@ -702,7 +715,7 @@ const Parser = struct {
     }
 
     fn parseInlineDestination(self: *Parser, open: u32) Allocator.Error!?LinkSuffix {
-        const input = self.content.bytes.items[0..self.end];
+        const input = self.content.bytes[0..self.end];
         var i = skipInlineWhitespace(input, open + 1);
         var destination_raw: []const u8 = "";
         if (i < self.end and input[i] == ')') {
@@ -732,7 +745,7 @@ const Parser = struct {
 
     fn lookupReference(self: *Parser, raw: []const u8) Allocator.Error!?block.Reference {
         if (!labelWithinLimit(raw)) return null;
-        const normalized = try link_scan.normalizeLabel(self.arena, raw);
+        const normalized = try link_scan.normalizeLabel(self.scratch, raw);
         const reference = self.references.get(normalized) orelse return null;
         const size = reference.destination.len + if (reference.title) |title| title.len else 0;
         if (self.expanded.* + size > self.expansion_limit) return null;
@@ -762,12 +775,7 @@ const Parser = struct {
         self.unlink(open_bracket.node);
         try self.processEmphasis(open_bracket.position);
         self.popBracket();
-        if (!open_bracket.image) {
-            var index = self.last_bracket;
-            while (index != none) : (index = self.bracket(index).previous) {
-                if (!self.bracket(index).image) self.bracket(index).active = false;
-            }
-        }
+        if (!open_bracket.image) self.no_link_openers = true;
         _ = close;
     }
 
@@ -777,7 +785,7 @@ const Parser = struct {
 
     fn parseExtendedAutolink(self: *Parser, start: u32) Allocator.Error!u32 {
         if (self.last_bracket != none) return self.parseText(start);
-        if (self.content.bytes.items[start] == 'w') {
+        if (self.content.bytes[start] == 'w') {
             if (try self.parseWww(start)) |end| return end;
         } else if (try self.parseUrl(start)) |end| {
             return end;
@@ -787,14 +795,14 @@ const Parser = struct {
 
     fn parseWww(self: *Parser, start: u32) Allocator.Error!?u32 {
         if (!self.autolinkBoundary(start) or
-            !mem.startsWith(u8, self.content.bytes.items[start..self.end], "www.")) return null;
-        const domain = checkDomain(self.content.bytes.items, start, self.end, false);
+            !mem.startsWith(u8, self.content.bytes[start..self.end], "www.")) return null;
+        const domain = checkDomain(self.content.bytes, start, self.end, false);
         if (domain == 0) return null;
         return self.finishExtended(start, start + domain, .www);
     }
 
     fn parseUrl(self: *Parser, start: u32) Allocator.Error!?u32 {
-        const input = self.content.bytes.items;
+        const input = self.content.bytes;
         if (start + 2 >= self.end or input[start + 1] != '/' or input[start + 2] != '/') {
             return null;
         }
@@ -820,10 +828,11 @@ const Parser = struct {
         domain_end: u32,
         kind: ExtendedKind,
     ) Allocator.Error!?u32 {
+        if (domain_end > self.end or domain_end <= start) return null;
         var end = domain_end;
-        while (end < self.end and !isAsciiWhitespace(self.content.bytes.items[end]) and
-            self.content.bytes.items[end] != '<') end += 1;
-        end = autolinkDelim(self.content.bytes.items, start, end);
+        while (end < self.end and !isAsciiWhitespace(self.content.bytes[end]) and
+            self.content.bytes[end] != '<') end += 1;
+        end = autolinkDelim(self.content.bytes, start, end);
         if (end <= start) return null;
         if (kind != .www and self.node(0).last_child != none) {
             const previous = self.node(0).last_child;
@@ -831,7 +840,7 @@ const Parser = struct {
                 self.trimTextEnd(previous, self.node(previous).end - start);
             }
         }
-        const raw = self.content.bytes.items[start..end];
+        const raw = self.content.bytes[start..end];
         const destination = switch (kind) {
             .www => try self.prefixed("http://", raw, true),
             .email => try self.prefixed("mailto:", raw, true),
@@ -848,14 +857,14 @@ const Parser = struct {
 
     fn autolinkBoundary(self: *Parser, start: u32) bool {
         if (start == self.content.start) return true;
-        const previous = self.content.bytes.items[start - 1];
+        const previous = self.content.bytes[start - 1];
         return isAsciiWhitespace(previous) or previous == '*' or previous == '_' or
             previous == '~' or previous == '(';
     }
 
     fn urlBoundary(self: *Parser, start: u32) bool {
         return start == self.content.start or
-            !ascii.isAlphanumeric(self.content.bytes.items[start - 1]);
+            !ascii.isAlphanumeric(self.content.bytes[start - 1]);
     }
 
     fn prefixed(
@@ -1004,18 +1013,10 @@ const Parser = struct {
         const next = self.node(index).next_sibling;
         if (next == none or self.node(next).data != .text) return false;
         if (self.node(index).end != self.node(next).start) return false;
-        const decoded = self.node(index).role == .decoded or self.node(next).role == .decoded;
-        if (decoded) {
-            self.node(index).data.text = try self.arena.print("{s}{s}", .{
-                self.node(index).data.text,
-                self.node(next).data.text,
-            });
-            self.node(index).role = .decoded;
-        } else {
-            self.node(index).data.text =
-                self.content.bytes.items[self.node(index).start..self.node(next).end];
-            self.node(index).role = .ordinary;
-        }
+        if (self.node(index).role == .decoded or self.node(next).role == .decoded) return false;
+        self.node(index).data.text =
+            self.content.bytes[self.node(index).start..self.node(next).end];
+        self.node(index).role = .ordinary;
         self.node(index).end = self.node(next).end;
         self.node(index).span = self.content.span(self.node(index).start, self.node(index).end);
         self.node(index).next_sibling = self.node(next).next_sibling;
@@ -1038,8 +1039,15 @@ const Parser = struct {
                 index = self.nextAfter(index);
                 continue;
             }
-            if (self.node(index).data == .text and self.node(index).role == .ordinary) {
-                index = try self.processEmailText(index);
+            if (self.node(index).data == .text) {
+                var last = index;
+                while (self.node(last).next_sibling != none and
+                    self.node(self.node(last).next_sibling).data == .text and
+                    self.node(last).end == self.node(self.node(last).next_sibling).start)
+                {
+                    last = self.node(last).next_sibling;
+                }
+                index = try self.processEmailRun(index, last);
                 continue;
             }
             if (self.node(index).first_child != none) {
@@ -1050,40 +1058,65 @@ const Parser = struct {
         }
     }
 
-    fn processEmailText(self: *Parser, index: u32) Allocator.Error!u32 {
-        const after = self.nextAfter(index);
-        const text = self.node(index).data.text;
-        const matched = findEmail(text) orelse return after;
-        const node_start = self.node(index).start;
-        const start = node_start + @as(u32, @intCast(matched.start));
-        const end = node_start + @as(u32, @intCast(matched.end));
-        if (matched.start != 0) {
-            _ = try self.insertBefore(
-                index,
-                .{ .text = text[0..matched.start] },
-                node_start,
-                start,
-            );
+    fn processEmailRun(self: *Parser, first: u32, last: u32) Allocator.Error!u32 {
+        const after = self.nextAfter(last);
+        var text: ArrayList(u8) = .empty;
+        var decoded = false;
+        var index = first;
+        while (true) {
+            try text.appendSlice(self.scratch, self.node(index).data.text);
+            if (self.node(index).role == .decoded) decoded = true;
+            if (index == last) break;
+            index = self.node(index).next_sibling;
         }
-        const destination = if (matched.kind == .email)
-            try self.prefixed("mailto:", text[matched.start..matched.end], true)
+        const matched = findEmail(text.items) orelse return after;
+        const raw_start = self.node(first).start;
+        const raw_end = self.node(last).end;
+        const start = if (decoded) raw_start else raw_start + @as(u32, @intCast(matched.start));
+        const end = if (decoded) raw_end else raw_start + @as(u32, @intCast(matched.end));
+        if (matched.start != 0) {
+            const bytes = if (decoded)
+                try self.arena.dupe(u8, text.items[0..matched.start])
+            else
+                self.content.bytes[raw_start..start];
+            const pre = try self.insertBefore(first, .{ .text = bytes }, raw_start, start);
+            if (decoded) self.node(pre).role = .decoded;
+        }
+        const label = text.items[matched.start..matched.end];
+        const destination = if (matched.kind == .email and decoded)
+            try self.arena.print("mailto:{s}", .{label})
+        else if (matched.kind == .email)
+            try self.prefixed("mailto:", label, true)
+        else if (decoded)
+            try self.arena.dupe(u8, label)
         else
-            try link_scan.decode(self.arena, text[matched.start..matched.end]);
-        const link = try self.insertBefore(index, .{ .element = .{ .link = .{
+            try link_scan.decode(self.arena, label);
+        const link = try self.insertBefore(first, .{ .element = .{ .link = .{
             .destination = destination,
             .title = null,
         } } }, start, end);
-        _ = try self.insert(link, .{ .text = text[matched.start..matched.end] }, start, end);
+        const label_bytes = if (decoded)
+            try self.arena.dupe(u8, label)
+        else
+            self.content.bytes[start..end];
+        const label_node = try self.insert(link, .{ .text = label_bytes }, start, end);
+        if (decoded) self.node(label_node).role = .decoded;
         var post: u32 = none;
-        if (matched.end != text.len) {
-            post = try self.insertBefore(
-                index,
-                .{ .text = text[matched.end..] },
-                end,
-                self.node(index).end,
-            );
+        if (matched.end != text.items.len) {
+            const bytes = if (decoded)
+                try self.arena.dupe(u8, text.items[matched.end..])
+            else
+                self.content.bytes[end..raw_end];
+            post = try self.insertBefore(first, .{ .text = bytes }, end, raw_end);
+            if (decoded) self.node(post).role = .decoded;
         }
-        self.unlink(index);
+        index = first;
+        while (true) {
+            const next = self.node(index).next_sibling;
+            self.unlink(index);
+            if (index == last) break;
+            index = next;
+        }
         return if (post != none) post else after;
     }
 
@@ -1106,10 +1139,12 @@ const Parser = struct {
     fn findEmail(text: []const u8) ?EmailMatch {
         var at: usize = 0;
         while (mem.findScalarPos(u8, text, at, '@')) |found| : (at = found + 1) {
+            if (found + 1 >= text.len or !ascii.isAlphanumeric(text[found + 1])) continue;
             var local = found;
             while (local > 0 and isEmailLocal(text[local - 1])) local -= 1;
             if (local == found) continue;
             var start = local;
+            if (start > 0 and text[start - 1] == '<') continue;
             var kind: ExtendedKind = .email;
             if (hasProtocol(text, @intCast(local), 0, "mailto:")) {
                 start = local - "mailto:".len;
@@ -1151,7 +1186,7 @@ const Parser = struct {
         while (pending.items.len != 0) {
             const frame = pending.pop().?;
             switch (frame) {
-                .exit => |index| try events.append(self.arena, .{
+                .exit => |index| try events.append(self.scratch, .{
                     .span = self.node(index).span,
                     .data = .{ .exit = self.node(index).data.element },
                 }),
@@ -1164,7 +1199,7 @@ const Parser = struct {
                     }
                     switch (self.node(index).data) {
                         .element => |element| {
-                            try events.append(self.arena, .{
+                            try events.append(self.scratch, .{
                                 .span = self.node(index).span,
                                 .data = .{ .enter = element },
                             });
@@ -1176,19 +1211,19 @@ const Parser = struct {
                                 );
                             }
                         },
-                        .text => |text| try events.append(self.arena, .{
+                        .text => |text| try events.append(self.scratch, .{
                             .span = self.node(index).span,
                             .data = .{ .text = text },
                         }),
-                        .html => |html| try events.append(self.arena, .{
+                        .html => |html| try events.append(self.scratch, .{
                             .span = self.node(index).span,
                             .data = .{ .html = html },
                         }),
-                        .soft_break => try events.append(self.arena, .{
+                        .soft_break => try events.append(self.scratch, .{
                             .span = self.node(index).span,
                             .data = .soft_break,
                         }),
-                        .hard_break => try events.append(self.arena, .{
+                        .hard_break => try events.append(self.scratch, .{
                             .span = self.node(index).span,
                             .data = .hard_break,
                         }),
@@ -1197,7 +1232,7 @@ const Parser = struct {
                 },
             }
         }
-        return events.toOwnedSlice(self.arena);
+        return events.toOwnedSlice(self.scratch);
     }
 
     const Frame = union(enum) { enter: u32, exit: u32 };
@@ -1206,17 +1241,17 @@ const Parser = struct {
 /// Parse one leaf. `expanded` is document-global and enforces cmark-gfm's
 /// reference expansion bound across leaves.
 pub fn parse(
-    gpa: Allocator,
+    scratch: *std.heap.ArenaAllocator,
     arena: Allocator,
     content: block.Content,
     references: *const References,
     extensions: EnumSet(options.Extension),
     expanded: *u64,
     expansion_limit: u64,
+    table_cell: bool,
 ) Allocator.Error![]Event {
     const bytes = mem.trimEnd(u8, content.slice(), " \t\n");
-    var scratch: std.heap.ArenaAllocator = .init(gpa);
-    defer scratch.deinit();
+    _ = scratch.reset(.retain_capacity);
     var parser: Parser = .{
         .arena = arena,
         .scratch = scratch.allocator(),
@@ -1226,6 +1261,7 @@ pub fn parse(
         .extensions = extensions,
         .expanded = expanded,
         .expansion_limit = expansion_limit,
+        .table_cell = table_cell,
     };
     return parser.parse();
 }
@@ -1342,19 +1378,21 @@ fn hasProtocol(input: []const u8, local: u32, start: u32, protocol: []const u8) 
 }
 
 fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
-    var i = start + 1;
+    if (start >= end) return 0;
+    var i = start;
     var periods: u32 = 0;
     var underscores_previous: u32 = 0;
     var underscores_current: u32 = 0;
-    while (i + 1 < end) : (i += 1) {
+    while (i < end) : (i += 1) {
         const c = input[i];
-        if (c == '\\' and i + 2 < end) {
+        if (c == '\\' and i + 1 < end) {
             i += 1;
             continue;
         }
         if (c == '_') {
             underscores_current += 1;
         } else if (c == '.') {
+            if (i == start) return 0;
             underscores_previous = underscores_current;
             underscores_current = 0;
             periods += 1;
@@ -1362,14 +1400,26 @@ fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
             break;
         }
     }
+    if (i == start) return 0;
     if ((underscores_previous != 0 or underscores_current != 0) and periods <= 10) return 0;
     if (allow_short or periods != 0) return i - start;
     return 0;
 }
 
 fn isHostCharacter(input: []const u8, start: u32, end: u32) bool {
-    const class = classify(input[start..end]);
-    return !class.whitespace and !class.punctuation;
+    if (input[start] < 0x80) {
+        const class = classify(input[start..end]);
+        return !class.whitespace and !class.punctuation;
+    }
+    const length = unicode.utf8ByteSequenceLength(input[start]) catch return false;
+    if (start + length > end) return false;
+    const cp = switch (length) {
+        2 => unicode.utf8Decode2(input[start..][0..2].*) catch return false,
+        3 => unicode.utf8Decode3(input[start..][0..3].*) catch return false,
+        4 => unicode.utf8Decode4(input[start..][0..4].*) catch return false,
+        else => unreachable,
+    };
+    return !unicode_data.isWhitespace(cp);
 }
 
 fn autolinkDelim(input: []const u8, start: u32, initial_end: u32) u32 {
@@ -1408,18 +1458,32 @@ test "emphasis links code and references produce nested events" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const source = "*em **strong** [x](dest) `code`*";
-    var content: block.Content = .{};
-    try content.appendRaw(arena.allocator(), source, 0);
+    const line: block.Line = .{
+        .start = 0,
+        .end = @intCast(source.len),
+        .ending = 0,
+        .tab_spaces = 0,
+        .newline = false,
+    };
+    const content: block.Content = .{
+        .bytes = source,
+        .lines = &.{line},
+        .start = 0,
+        .end = @intCast(source.len),
+    };
     var references: References = .empty;
     var expanded: u64 = 0;
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
     const events = try parse(
-        testing.allocator,
+        &scratch,
         arena.allocator(),
         content,
         &references,
         .full,
         &expanded,
         100000,
+        false,
     );
     try testing.expect(events[0].data.enter == .emphasis);
     try testing.expect(events[1].data == .text);
@@ -1431,18 +1495,32 @@ test "GFM autolinks and strikethrough" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const source = "~~x~~ www.commonmark.org foo@bar.baz";
-    var content: block.Content = .{};
-    try content.appendRaw(arena.allocator(), source, 0);
+    const line: block.Line = .{
+        .start = 0,
+        .end = @intCast(source.len),
+        .ending = 0,
+        .tab_spaces = 0,
+        .newline = false,
+    };
+    const content: block.Content = .{
+        .bytes = source,
+        .lines = &.{line},
+        .start = 0,
+        .end = @intCast(source.len),
+    };
     var references: References = .empty;
     var expanded: u64 = 0;
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
     const events = try parse(
-        testing.allocator,
+        &scratch,
         arena.allocator(),
         content,
         &references,
         .full,
         &expanded,
         100000,
+        false,
     );
     var links: u32 = 0;
     var strikes: u32 = 0;

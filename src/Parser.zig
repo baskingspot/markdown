@@ -25,9 +25,11 @@ pub const InitError = Allocator.Error || error{SourceTooLong};
 
 gpa: Allocator,
 arena: ArenaAllocator,
+scratch: ArenaAllocator,
 tree: block.Tree,
 extensions: EnumSet(Extension),
 pending: ArrayList(Step),
+line_buffer: ArrayList(u8),
 reference_expansion: u64,
 reference_expansion_limit: u64,
 
@@ -57,7 +59,7 @@ const Step = union(enum) {
 pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitError!Parser {
     var arena: ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
-    const tree = try block.parse(arena.allocator(), source, parser_options.extensions);
+    const tree = try block.parse(arena.allocator(), gpa, source, parser_options.extensions);
     var pending: ArrayList(Step) = .empty;
     if (tree.node(.root).first_child != .none) {
         try pending.append(arena.allocator(), .{ .enter = tree.node(.root).first_child });
@@ -65,15 +67,19 @@ pub fn init(gpa: Allocator, source: []const u8, parser_options: Options) InitErr
     return .{
         .gpa = gpa,
         .arena = arena,
+        .scratch = .init(gpa),
         .tree = tree,
         .extensions = parser_options.extensions,
         .pending = pending,
+        .line_buffer = .empty,
         .reference_expansion = 0,
         .reference_expansion_limit = @max(100000, source.len),
     };
 }
 
 pub fn deinit(self: *Parser) void {
+    self.line_buffer.deinit(self.gpa);
+    self.scratch.deinit();
     self.arena.deinit();
     self.* = undefined;
 }
@@ -132,22 +138,28 @@ fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
     switch (self.tree.node(index).data) {
         .paragraph => |content| try self.queueText(content),
         .heading => |heading| try self.queueText(heading.content),
-        .table_cell => |cell| try self.queueText(cell.content),
+        .table_cell => |cell| try self.queueContent(self.tree.contentForLine(&cell.content), true),
         .code_block => |code| try self.queueCode(code.content, false),
         .html_block => |html| try self.queueCode(html.content, true),
         else => {},
     }
 }
 
-fn queueText(self: *Parser, content: block.Content) Allocator.Error!void {
+fn queueText(self: *Parser, value: block.BlockContent) Allocator.Error!void {
+    const joined = try self.tree.content(value, self.gpa, &self.line_buffer);
+    return self.queueContent(joined, false);
+}
+
+fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocator.Error!void {
     const events = try inline_parser.parse(
-        self.gpa,
+        &self.scratch,
         self.arena.allocator(),
         content,
         &self.tree.references,
         self.extensions,
         &self.reference_expansion,
         self.reference_expansion_limit,
+        table_cell,
     );
     var index = events.len;
     while (index != 0) {
@@ -156,15 +168,35 @@ fn queueText(self: *Parser, content: block.Content) Allocator.Error!void {
     }
 }
 
-fn queueCode(self: *Parser, content: block.Content, html: bool) Allocator.Error!void {
-    const bytes = try link_scan.replaceNul(self.arena.allocator(), content.slice());
-    if (bytes.len == 0) return;
-    const data: Step.Content.Data = if (html) .{ .html = bytes } else .{ .text = bytes };
-    const span_end = content.end - @as(u32, if (bytes[bytes.len - 1] == '\n') 1 else 0);
-    try self.pending.append(self.arena.allocator(), .{ .content = .{
-        .span = content.span(content.start, span_end),
-        .data = data,
-    } });
+fn queueCode(self: *Parser, content: block.BlockContent, html: bool) Allocator.Error!void {
+    const lines = self.tree.lines[content.first .. content.first + content.count];
+    var index = lines.len;
+    while (index != 0) {
+        index -= 1;
+        const line = lines[index];
+        if (line.newline) {
+            try self.pending.append(self.arena.allocator(), .{ .content = .{
+                .span = .init(line.end, line.end),
+                .data = if (html) .{ .html = "\n" } else .{ .text = "\n" },
+            } });
+        }
+        if (line.end != line.start) {
+            const bytes = try link_scan.replaceNul(
+                self.arena.allocator(),
+                self.tree.source[line.start..line.end],
+            );
+            try self.pending.append(self.arena.allocator(), .{ .content = .{
+                .span = .init(line.start, line.end),
+                .data = if (html) .{ .html = bytes } else .{ .text = bytes },
+            } });
+        }
+        if (line.tab_spaces != 0) {
+            try self.pending.append(self.arena.allocator(), .{ .content = .{
+                .span = .init(line.start - 1, line.start),
+                .data = if (html) .{ .html = "   "[0..line.tab_spaces] } else .{ .text = "   "[0..line.tab_spaces] },
+            } });
+        }
+    }
 }
 
 fn element(self: *Parser, index: block.Index) Allocator.Error!Event.Element {
@@ -205,7 +237,11 @@ fn codeBlock(self: *Parser, code: block.Code) Allocator.Error!Event.CodeBlock {
     return switch (code.kind) {
         .indented => .indented,
         .fenced => blk: {
-            const raw = mem.trim(u8, code.info.slice(), " \t\n");
+            const raw = mem.trim(
+                u8,
+                self.tree.source[code.info.start..code.info.end],
+                " \t\n",
+            );
             break :blk .{ .fenced = try link_scan.decode(self.arena.allocator(), raw) };
         },
     };

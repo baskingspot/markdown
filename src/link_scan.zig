@@ -243,7 +243,7 @@ pub fn normalizeLabel(arena: Allocator, raw: []const u8) Allocator.Error![]const
         }
         i += len;
     }
-    return out.items;
+    return out.toOwnedSlice(arena);
 }
 
 /// Resolve backslash escapes, character references, and NUL in one allocated
@@ -268,7 +268,7 @@ pub fn replaceNul(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 
             try out.append(arena, c);
         }
     }
-    return out.items;
+    return out.toOwnedSlice(arena);
 }
 
 fn decodeWithEscapes(
@@ -300,7 +300,7 @@ fn decodeWithEscapes(
         try out.append(arena, raw[i]);
         i += 1;
     }
-    return out.items;
+    return out.toOwnedSlice(arena);
 }
 
 fn appendEntity(arena: Allocator, out: *ArrayList(u8), input: []const u8) Allocator.Error!usize {
