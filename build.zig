@@ -72,6 +72,15 @@ pub fn build(b: *std.Build) !void {
     const limits_tests = b.addTest(.{ .root_module = limits_mod, .test_runner = runner });
     test_step.dependOn(&b.addRunArtifact(limits_tests).step);
 
+    const extensions_mod = b.createModule(.{
+        .root_source_file = b.path("test/extensions.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "markdown", .module = mod }},
+    });
+    const extensions_tests = b.addTest(.{ .root_module = extensions_mod, .test_runner = runner });
+    test_step.dependOn(&b.addRunArtifact(extensions_tests).step);
+
     // The fuzz test replays its seed corpus under the testingx runner, and
     // mutates the same target under the built-in fuzzer. Mutation needs the
     // built-in runner and LLVM, so only the opt-in fuzz step uses them.
