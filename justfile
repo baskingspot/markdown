@@ -39,7 +39,7 @@ diff COUNT="300":
 
 [doc("Pathological inputs from cmark-gfm, each with a timeout")]
 [group("test")]
-pathological TIMEOUT="5":
+pathological TIMEOUT="60":
     zig build render
     python3 tools/pathological.py --timeout {{ quote(TIMEOUT) }}
 

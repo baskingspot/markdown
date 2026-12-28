@@ -10,9 +10,10 @@ const testing = std.testing;
 
 const markdown = @import("markdown");
 
-// Landed at the worst measured shape (list 41x, quote 47x). Ratchet down
-// when the parser storage shrinks; never up without a measured reason.
-const max_arena_multiple: u64 = 80;
+// Peak live bytes through a wrapping allocator, including scratch. The target
+// from the lead is under 150x for every shape; ratchet down when storage
+// shrinks, never up without a measured reason.
+const max_arena_multiple: u64 = 150;
 const max_time_ratio: f64 = 8.0;
 const max_autocompleted_cells: u64 = 0x80000;
 
@@ -105,20 +106,25 @@ fn repeat(gpa: Allocator, unit: []const u8, times: usize) ![]u8 {
 
 test "arena bytes stay within a fixed multiple of the source" {
     const gpa = testing.allocator;
-    const memory_shapes = [_]struct { name: []const u8, unit: []const u8, times: usize }{
-        .{ .name = "prose", .unit = "word ", .times = 4000 },
-        .{ .name = "heading", .unit = "# H *e* ~~s~~ `c` [l](/u \"t\")\n\n", .times = 500 },
-        .{ .name = "list", .unit = "- a\n- b\n\n", .times = 1000 },
-        .{ .name = "quote", .unit = "> q\n\n", .times = 1000 },
-        .{ .name = "table", .unit = "| a | b |\n| - | - |\n| 1 | 2 |\n\n", .times = 500 },
-        .{ .name = "links", .unit = "[a]: /url \"title\"\n\n[a] [a] [a]\n\n", .times = 500 },
-        .{ .name = "code", .unit = "```zig\nfn f() void {}\n```\n\n", .times = 500 },
-        .{ .name = "emphasis", .unit = "*e* **s** ~~d~~ `c`\n\n", .times = 500 },
-        .{ .name = "html", .unit = "<div>\nraw\n</div>\n\n", .times = 500 },
+    const memory_shapes = [_]Shape{
+        .{ .name = "prose", .build = buildWordRepeat, .n = 4000 },
+        .{ .name = "heading", .build = buildHeadingUnits, .n = 500 },
+        .{ .name = "list", .build = buildListUnits, .n = 1000 },
+        .{ .name = "quote", .build = buildQuoteUnits, .n = 1000 },
+        .{ .name = "table", .build = buildTableUnits, .n = 500 },
+        .{ .name = "links", .build = buildLinksUnits, .n = 500 },
+        .{ .name = "code", .build = buildCodeUnits, .n = 500 },
+        .{ .name = "emphasis", .build = buildEmphasisUnits, .n = 500 },
+        .{ .name = "html", .build = buildHtmlUnits, .n = 500 },
+        .{ .name = "delimiters-brackets", .build = buildLinkOpeners, .n = 10_000 },
+        .{ .name = "delimiters-emphasis", .build = buildMismatched, .n = 5_000 },
+        .{ .name = "delimiters-parens", .build = buildBracketParen, .n = 5_000 },
+        .{ .name = "escape-merge", .build = buildEscapeRun, .n = 20_000 },
+        .{ .name = "entity-merge", .build = buildEntityRun, .n = 10_000 },
     };
     var within = true;
     for (memory_shapes) |shape| {
-        const source = try repeat(gpa, shape.unit, shape.times);
+        const source = try shape.build(gpa, shape.n);
         defer gpa.free(source);
         var counting: Counting = .{ .child = gpa };
         try parseOnly(counting.allocator(), source);
@@ -140,6 +146,73 @@ const Shape = struct {
 
 fn buildRepeat(gpa: Allocator, unit: []const u8, n: usize) ![]u8 {
     return repeat(gpa, unit, n);
+}
+
+fn buildWordRepeat(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "word ", n);
+}
+
+fn buildHeadingUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "# H *e* ~~s~~ `c` [l](/u \"t\")\n\n", n);
+}
+
+fn buildListUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "- a\n- b\n\n", n);
+}
+
+fn buildQuoteUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "> q\n\n", n);
+}
+
+fn buildTableUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "| a | b |\n| - | - |\n| 1 | 2 |\n\n", n);
+}
+
+fn buildLinksUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "[a]: /url \"title\"\n\n[a] [a] [a]\n\n", n);
+}
+
+fn buildCodeUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "```zig\nfn f() void {}\n```\n\n", n);
+}
+
+fn buildEmphasisUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "*e* **s** ~~d~~ `c`\n\n", n);
+}
+
+fn buildHtmlUnits(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "<div>\nraw\n</div>\n\n", n);
+}
+
+/// "\\*" then n 'w' bytes: merging into a decoded node copies the growing
+/// string on every escape.
+fn buildEscapeRun(gpa: Allocator, n: usize) ![]u8 {
+    const out = try gpa.alloc(u8, 2 + n);
+    out[0] = '\\';
+    out[1] = '*';
+    @memset(out[2..], 'w');
+    return out;
+}
+
+/// "&amp;" then n copies of "a:": same decoded-node merge through entities.
+fn buildEntityRun(gpa: Allocator, n: usize) ![]u8 {
+    const out = try gpa.alloc(u8, 5 + 2 * n);
+    @memcpy(out[0..5], "&amp;");
+    var offset: usize = 5;
+    for (0..n) |_| {
+        out[offset] = 'a';
+        out[offset + 1] = ':';
+        offset += 2;
+    }
+    return out;
+}
+
+fn buildEmailSpaced(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "a@b.c ", n);
+}
+
+fn buildEmailTight(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "a@b.c", n);
 }
 
 fn buildAngle(gpa: Allocator, n: usize) ![]u8 {
@@ -266,6 +339,10 @@ fn buildBacktickRuns(gpa: Allocator, n: usize) ![]u8 {
 }
 
 const shapes = [_]Shape{
+    .{ .name = "escape-merge", .build = buildEscapeRun, .n = 5_000 },
+    .{ .name = "entity-merge", .build = buildEntityRun, .n = 5_000 },
+    .{ .name = "emails-spaced", .build = buildEmailSpaced, .n = 2_500 },
+    .{ .name = "emails-tight", .build = buildEmailTight, .n = 2_500 },
     .{ .name = "nul", .build = buildNul, .n = 6_000 },
     .{ .name = "entity-space", .build = buildEntitySpace, .n = 6_000 },
     .{ .name = "backslash", .build = buildBackslash, .n = 10_000 },

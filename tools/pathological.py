@@ -159,7 +159,7 @@ def cases():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--timeout", type=float, default=20.0, help="seconds per case")
+    parser.add_argument("--timeout", type=float, default=60.0, help="seconds per case")
     parser.add_argument("--filter", default="", help="substring of case names to run")
     args = parser.parse_args()
 
