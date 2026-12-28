@@ -62,6 +62,7 @@ const Step = union(enum) {
         first: u32,
         end: u32,
         html: bool,
+        block_end: u32,
         piece: Piece = .tab,
 
         const Piece = enum { tab, text, newline };
@@ -166,8 +167,16 @@ fn queueLeaf(self: *Parser, index: block.Index) Allocator.Error!void {
         .paragraph => |content| try self.queueText(content),
         .heading => |heading| try self.queueText(heading.content),
         .table_cell => |cell| try self.queueContent(self.tree.contentForLine(&cell.content), true),
-        .code_block => |code| try self.queueCode(code.content, false),
-        .html_block => |html| try self.queueCode(html.content, true),
+        .code_block => |code| try self.queueCode(
+            code.content,
+            false,
+            self.tree.node(index).span.end,
+        ),
+        .html_block => |html| try self.queueCode(
+            html.content,
+            true,
+            self.tree.node(index).span.end,
+        ),
         else => {},
     }
 }
@@ -193,12 +202,18 @@ fn queueContent(self: *Parser, content: block.Content, table_cell: bool) Allocat
     self.inline_index = 0;
 }
 
-fn queueCode(self: *Parser, content: block.BlockContent, html: bool) Allocator.Error!void {
+fn queueCode(
+    self: *Parser,
+    content: block.BlockContent,
+    html: bool,
+    block_end: u32,
+) Allocator.Error!void {
     if (content.count == 0) return;
     try self.pending.append(self.gpa, .{ .code = .{
         .first = content.first,
         .end = content.first + content.count,
         .html = html,
+        .block_end = block_end,
     } });
 }
 
@@ -237,8 +252,12 @@ fn nextCode(self: *Parser, initial: Step.CodeCursor) Allocator.Error!?Event {
                 cursor.piece = .tab;
                 if (!line.newline) continue;
                 try self.queueCodeContinuation(cursor);
+                const source_end = line.end + line.ending;
                 return .{
-                    .span = .init(line.end, line.end),
+                    .span = .init(
+                        line.end,
+                        if (source_end > cursor.block_end) line.end else source_end,
+                    ),
                     .data = if (cursor.html) .{ .html = "\n" } else .{ .text = "\n" },
                 };
             },
@@ -353,4 +372,101 @@ test "the parser can move after init" {
     const first = (try moved.next()).?;
     try testing.expect(first.data == .enter);
     try testing.expect(first.data.enter == .paragraph);
+}
+
+test "emphasis spans use only the delimiters that formed the element" {
+    const Case = struct {
+        source: []const u8,
+        strong: bool,
+        start: u32,
+        end: u32,
+    };
+    const cases = [_]Case{
+        .{ .source = "**foo*", .strong = false, .start = 1, .end = 6 },
+        .{ .source = "***foo***", .strong = true, .start = 1, .end = 8 },
+        .{ .source = "*foo***", .strong = false, .start = 0, .end = 5 },
+    };
+    for (cases) |case| {
+        var parser: Parser = try .init(testing.allocator, case.source, .{});
+        defer parser.deinit();
+        var found = false;
+        while (try parser.next()) |event| {
+            if (event.data != .enter) continue;
+            const matches = if (case.strong)
+                event.data.enter == .strong
+            else
+                event.data.enter == .emphasis;
+            if (!matches) continue;
+            try testing.expectEqual(Event.Span.init(case.start, case.end), event.span);
+            found = true;
+        }
+        try testing.expect(found);
+    }
+}
+
+test "table and HTML block spans include their source prefixes and delimiters" {
+    var table: Parser = try .init(testing.allocator, "| a | b |\n|---|:-:|\n| 1 |\n", .{});
+    defer table.deinit();
+    var head_seen = false;
+    var row_seen = false;
+    while (try table.next()) |event| {
+        if (event.data != .enter) continue;
+        if (event.data.enter == .table_head) {
+            try testing.expectEqual(Event.Span.init(0, 9), event.span);
+            head_seen = true;
+        }
+        if (event.data.enter == .table_row and !row_seen) {
+            try testing.expectEqual(Event.Span.init(0, 9), event.span);
+            row_seen = true;
+        }
+    }
+    try testing.expect(head_seen and row_seen);
+
+    var html: Parser = try .init(testing.allocator, ">  <div>", .{});
+    defer html.deinit();
+    var block_seen = false;
+    var chunk_seen = false;
+    while (try html.next()) |event| {
+        if (event.data == .enter and event.data.enter == .html_block) {
+            try testing.expectEqual(Event.Span.init(2, 8), event.span);
+            block_seen = true;
+        }
+        if (event.data == .html and !chunk_seen) {
+            try testing.expectEqual(Event.Span.init(2, 8), event.span);
+            chunk_seen = true;
+        }
+    }
+    try testing.expect(block_seen and chunk_seen);
+}
+
+test "code line endings have source spans and decoded text keeps its pieces" {
+    var code: Parser = try .init(testing.allocator, "```zig\nx\n```\n", .{});
+    defer code.deinit();
+    var newline_seen = false;
+    while (try code.next()) |event| {
+        if (event.data == .text and mem.eql(u8, event.data.text, "\n")) {
+            try testing.expectEqual(Event.Span.init(8, 9), event.span);
+            newline_seen = true;
+        }
+    }
+    try testing.expect(newline_seen);
+
+    var text: Parser = try .init(testing.allocator, "&amp;x\\*y", .{});
+    defer text.deinit();
+    const Expected = struct { span: Event.Span, bytes: []const u8 };
+    const expected = [_]Expected{
+        .{ .span = .init(0, 5), .bytes = "&" },
+        .{ .span = .init(5, 6), .bytes = "x" },
+        .{ .span = .init(6, 8), .bytes = "*" },
+        .{ .span = .init(8, 9), .bytes = "y" },
+    };
+    var index: usize = 0;
+    while (try text.next()) |event| {
+        if (event.data != .text) continue;
+        try testing.expect(index < expected.len);
+        try testing.expectEqual(expected[index].span, event.span);
+        try testing.expectEqualStrings(expected[index].bytes, event.data.text);
+        index += 1;
+    }
+    try testing.expectEqual(expected.len, index);
 }

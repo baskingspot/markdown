@@ -577,7 +577,7 @@ const Parser = struct {
             '~' => .strikethrough,
             else => if (use == 2) .strong else .emphasis,
         };
-        _ = try self.wrap(open.node, close.node, element);
+        _ = try self.wrap(open.node, close.node, element, use);
         self.removeDelimitersBetween(opener, closer);
         const opener_empty = self.consumeOpener(open.node, use);
         const closer_empty = self.consumeCloser(close.node, use);
@@ -590,9 +590,15 @@ const Parser = struct {
         return closer;
     }
 
-    fn wrap(self: *Parser, opener: u32, closer: u32, element: Event.Element) Allocator.Error!u32 {
-        const start = self.node(opener).start;
-        const end = self.node(closer).end;
+    fn wrap(
+        self: *Parser,
+        opener: u32,
+        closer: u32,
+        element: Event.Element,
+        use: u32,
+    ) Allocator.Error!u32 {
+        const start = self.node(opener).end - use;
+        const end = self.node(closer).start + use;
         const first = self.node(opener).next_sibling;
         const wrapper = try self.insertAfter(opener, .{ .element = element }, start, end);
         var child = first;
@@ -1026,53 +1032,13 @@ const Parser = struct {
     fn consolidateText(self: *Parser) Allocator.Error!void {
         var index = self.node(0).first_child;
         while (index != none) {
-            if (self.node(index).data == .text and try self.mergeTextRun(index)) continue;
+            if (self.node(index).data == .text and try self.mergeNextText(index)) continue;
             if (self.node(index).first_child != none) {
                 index = self.node(index).first_child;
             } else {
                 index = self.nextAfter(index);
             }
         }
-    }
-
-    fn mergeTextRun(self: *Parser, index: u32) Allocator.Error!bool {
-        const next = self.node(index).next_sibling;
-        if (self.node(index).role != .decoded and
-            (next == none or self.node(next).data != .text or self.node(next).role != .decoded))
-        {
-            return self.mergeNextText(index);
-        }
-        var last = index;
-        var decoded = false;
-        while (self.node(last).next_sibling != none and
-            self.node(self.node(last).next_sibling).data == .text and
-            self.node(last).end == self.node(self.node(last).next_sibling).start)
-        {
-            if (self.node(last).role == .decoded) decoded = true;
-            last = self.node(last).next_sibling;
-        }
-        if (self.node(last).role == .decoded) decoded = true;
-        if (!decoded) return self.mergeNextText(index);
-        if (last == index) return false;
-
-        var text: ArrayList(u8) = .empty;
-        var current = index;
-        while (true) {
-            try text.appendSlice(self.arena, self.node(current).data.text);
-            if (current == last) break;
-            current = self.node(current).next_sibling;
-        }
-        self.node(index).data.text = try text.toOwnedSlice(self.arena);
-        self.node(index).role = .decoded;
-        self.node(index).end = self.node(last).end;
-        self.node(index).span = self.content.span(self.node(index).start, self.node(index).end);
-        self.node(index).next_sibling = self.node(last).next_sibling;
-        if (self.node(last).next_sibling == none) {
-            self.node(self.node(index).parent).last_child = index;
-        } else {
-            self.node(self.node(last).next_sibling).previous_sibling = index;
-        }
-        return true;
     }
 
     fn mergeNextText(self: *Parser, index: u32) Allocator.Error!bool {
@@ -1527,8 +1493,8 @@ fn checkDomain(input: []const u8, start: u32, end: u32, allow_short: bool) u32 {
             continue;
         }
         if (c == '_') {
-            if (periods != 0) label_after_period = true;
-            underscores_current += 1;
+            if (periods != 0 and i + 1 < end) label_after_period = true;
+            if (i + 1 < end) underscores_current += 1;
         } else if (c == '.') {
             if (i == start) return 0;
             underscores_previous = underscores_current;

@@ -638,7 +638,7 @@ const Parser = struct {
         container.* = try self.addChild(container.*, .{ .html_block = .{
             .kind = kind,
             .content = .{ .first = @intCast(self.lines.items.len), .count = 0 },
-        } }, cursor.first_nonspace);
+        } }, cursor.offset);
         return true;
     }
 
@@ -1077,7 +1077,9 @@ const Parser = struct {
         const parent = self.node(index).parent;
         _ = self.stack.pop();
         self.node(index).open = false;
-        if (self.node(index).last_child != .none) {
+        if (self.node(index).last_child != .none and
+            self.node(index).data != .table_head and self.node(index).data != .table_row)
+        {
             self.node(index).span.end = self.node(self.node(index).last_child).span.end;
         }
         switch (self.node(index).data) {
