@@ -1,13 +1,13 @@
 # markdown: Markdown in Zig: CommonMark and GitHub Flavored Markdown, parsed from the specs. `just --list` shows the recipes.
 # AGENTS.md holds the working conventions.
 
-markdown := "README.md AGENTS.md CHANGELOG.md THIRD_PARTY.md docs/slop .github"
+markdown := "README.md AGENTS.md CHANGELOG.md THIRD_PARTY.md docs/content docs/config.toml docs/slop .github"
 
 [private]
 default:
     @just --list
 
-[doc("Run unit tests, table tests, conformance suites, and the fuzz seed replay")]
+[doc("Run unit tests, table tests, conformance suites, guide examples, limits, and the fuzz seed replay")]
 [group("test")]
 test:
     zig build test --summary all
@@ -57,7 +57,7 @@ specs:
 [group("lint")]
 lint:
     ziglint
-    ziglint fmt --check src test build.zig
+    ziglint fmt --check src docs/examples test build.zig
     nix fmt -- --ci
     oxfmt --check {{ markdown }}
     actionlint
@@ -67,7 +67,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    ziglint fmt src test build.zig
+    ziglint fmt src docs/examples test build.zig
     nix fmt
     oxfmt {{ markdown }}
     just --fmt
@@ -82,6 +82,27 @@ bench *ARGS:
 bench-smoke:
     zig build bench -- --benchtime=8x --count=1 --no-env
 
-[doc("Everything CI runs")]
+[doc("Everything CI runs: the tests, lint, and the site build")]
 [group("ci")]
-ci: test bench-smoke lint
+ci: test bench-smoke lint doc
+
+[doc("Build the site into zig-out/site/markdown/: the guide (Zola, from docs/) and the API reference (docgen JSON, rendered by the theme's api.html) under api/. The router in baskingspot/site serves /markdown/... from it")]
+[group("docs")]
+doc: api
+    baskingspot-docs build markdown
+
+[doc("Edit the guide with live reload (http://127.0.0.1:1111), API reference included")]
+[group("docs")]
+guide: api
+    baskingspot-docs serve markdown
+
+# The API reference data. docgen comes from the baskingspot flake's docs shell,
+# so this is not a Zig build dependency.
+[private]
+api:
+    docgen --root src/root.zig --title markdown --repo-url https://github.com/baskingspot/markdown --rev main --format json --out docs/data
+
+[doc("Deploy the rendered docs to Cloudflare as an assets-only Worker (config in wrangler.jsonc). Needs CLOUDFLARE_API_TOKEN in the environment, plus CLOUDFLARE_ACCOUNT_ID if the token can see more than one account")]
+[group("docs")]
+doc-deploy: doc
+    wrangler deploy
