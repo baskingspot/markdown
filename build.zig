@@ -79,4 +79,16 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&b.addRunArtifact(replay).step);
     const mutation = b.addTest(.{ .root_module = fuzz_mod, .use_llvm = true });
     fuzz_step.dependOn(&b.addRunArtifact(mutation).step);
+
+    // The developer driver behind tools/check_differential.py and
+    // tools/pathological.py. Not part of the package.
+    const render_mod = b.createModule(.{
+        .root_source_file = b.path("tools/render.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "markdown", .module = mod }},
+    });
+    const render_exe = b.addExecutable(.{ .name = "markdown-render", .root_module = render_mod });
+    const render_step = b.step("render", "Build the developer renderer as zig-out/bin/markdown-render");
+    render_step.dependOn(&b.addInstallArtifact(render_exe, .{}).step);
 }

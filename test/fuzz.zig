@@ -34,6 +34,13 @@ test "document properties hold on the seed corpus" {
         &nested_brackets,
         &nested_emphasis,
         "[x](<a b>(c)) [y](url \"ti(tle)\") [z](<>)",
+        "x a_b@c.example y",
+        "x a.b@c.example y a_b@c a+b@c.d mailto:a_b@c.d xmpp:a_b@c.d/r",
+        "x [t](u \"a(b\") y [t](u 'a(b') z [t](u (a(b))",
+        "<a x y> <a x=1 y> <a =1> </a x> <http://a.b c>",
+        "&#1234567; &#12345678; &#x10FFFF; &#x110000; &#xFFFFFF; &#;",
+        "[a\u{00A0}b]\n\n[a b]: /u\n",
+        "\u{FEFF}# bom\n\u{FEFF}next",
     } });
 }
 
