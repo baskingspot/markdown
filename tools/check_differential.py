@@ -113,6 +113,15 @@ KNOWN_DIVERGENCES = [
         "reason": "strikethrough is additive; cmark-gfm's strikethrough scanner suppresses underscore emphasis that core CommonMark parses",
     },
     {
+        "name": "domain-leading-hyphen",
+        "mode": "gfm",
+        "input": "http://-\n",
+        "ours": "<p><a href=\"http://-\">http://-</a></p>\n",
+        "oracle": "<p>http://-</p>\n",
+        "source": "GFM 0.29-gfm §6.9 Autolinks (extension)",
+        "reason": "the prose allows hyphens in a domain segment with no position rule; cmark-gfm rejects a leading hyphen",
+    },
+    {
         "name": "protocol-autolink-span-dot",
         "mode": "gfm",
         "input": ".mailto:a@b.c\n",
@@ -553,7 +562,7 @@ def is_loose_list_after_hr(doc, ours, oracle):
 def is_refdef_before_table(doc, ours, oracle):
     if "<table>" not in ours or "<table>" not in oracle:
         return False
-    match = re.search(r"^\[([^\]]*)\]:", doc, re.M)
+    match = re.search(r"(?:^|\r|\n)\[([^\]]*)\]:", doc)
     if match is None:
         return False
     label = f"[{match.group(1)}]:"
@@ -587,10 +596,13 @@ def classify_gfm(doc, ours, oracle):
         return "comment-trailing-dash"
     if doc.count("@") >= 2 and ("mailto:" in ours or "mailto:" in oracle):
         return "email-multiple-at"
-    if "[ ]" in doc and "[x]" in doc and "checked" in oracle and "checked" not in ours:
-        return "tasklist-any-x"
+    if "[ ]" in doc and "[x]" in doc and "<input" in ours and "<input" in oracle:
+        if oracle.count("checked") > ours.count("checked"):
+            return "tasklist-any-x"
     if re.search(r"www\.(?:[^A-Za-z0-9_-]|_+(?:[^A-Za-z0-9_-]|$)|$)", doc):
         return "www-empty-domain"
+    if re.search(r"https?://-", doc) and "<a href=" in ours and "<a href=" not in oracle:
+        return "domain-leading-hyphen"
     if ("mailto:" in doc or "xmpp:" in doc) and ours != oracle:
         if re.search(r'<a href="[^"]*(?:mailto:|xmpp:)', oracle) and (
             '<a href="mailto:' in ours or '<a href="xmpp:' in ours
