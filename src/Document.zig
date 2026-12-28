@@ -45,6 +45,7 @@ pub const Node = struct {
         element: Event.Element,
         text: []const u8,
         html: []const u8,
+        math: []const u8,
         soft_break,
         hard_break,
         thematic_break,
@@ -77,7 +78,7 @@ pub fn init(gpa: Allocator, source: []const u8, options: Parser.Options) Parser.
                 open = closed.parent;
                 continue;
             },
-            inline .text, .html => |bytes, tag| @unionInit(Node.Data, @tagName(tag), bytes),
+            inline .text, .html, .math => |bytes, tag| @unionInit(Node.Data, @tagName(tag), bytes),
             inline else => |_, tag| @field(Node.Data, @tagName(tag)),
         };
         // More nodes than an index can name takes a source of over a gigabyte.
@@ -163,7 +164,7 @@ pub const Events = struct {
                 self.open = index;
                 break :enter .{ .enter = element };
             },
-            inline .text, .html => |bytes, tag| @unionInit(Event.Data, @tagName(tag), bytes),
+            inline .text, .html, .math => |bytes, tag| @unionInit(Event.Data, @tagName(tag), bytes),
             inline else => |_, tag| @field(Event.Data, @tagName(tag)),
         } };
     }

@@ -19,6 +19,8 @@ pub const HtmlWriter = @import("HtmlWriter.zig");
 /// The Markdown parser.
 pub const Parser = @import("Parser.zig");
 pub const Extension = Parser.Extension;
+/// The four GFM extensions: the default set for `Parser.Options.extensions`.
+pub const gfm = Parser.gfm;
 
 /// Parses `source` and writes it to `out` as HTML. `HtmlWriter.Options` says
 /// what happens to raw HTML and to links, and `.untrusted` is the one for

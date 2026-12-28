@@ -33,6 +33,10 @@ pub const Data = union(enum) {
     /// arrive in pieces, as text does, but a piece never ends inside a tag's
     /// name.
     html: []const u8,
+    /// Opaque math source inside `.inline_math` or `.display_math`. Backslashes,
+    /// braces, and character references stay as written. Each line ending is
+    /// `\n`.
+    math: []const u8,
     soft_break,
     hard_break,
     thematic_break,
@@ -84,9 +88,24 @@ pub const Element = union(enum) {
     strikethrough,
     code_span,
     html_inline,
+    /// Inline math, `$...$`. Its content is one `.math` event.
+    inline_math,
+    /// Display math, `$$...$$`. Its content is one `.math` event.
+    display_math,
     link: Link,
     /// The content is the image description, which can hold any inline.
     image: Link,
+    /// A `[^label]:` definition. Its children are the definition's blocks.
+    footnote_definition: Footnote,
+    /// A `[^label]` reference that has a definition. It has no children.
+    footnote_reference: Footnote,
+};
+
+pub const Footnote = struct {
+    /// The label, normalized like a CommonMark link label: Unicode case fold,
+    /// whitespace trimmed and collapsed. Definitions and references match by
+    /// byte equality on this value.
+    label: []const u8,
 };
 
 /// Whether paragraphs stand apart. The spec renders a paragraph directly

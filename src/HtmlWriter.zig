@@ -65,7 +65,7 @@ pub fn write(self: *HtmlWriter, event: Event) Error!void {
     switch (event.data) {
         .enter => |element| try self.enter(element),
         .exit => |element| try self.exit(element),
-        .text => |bytes| try self.text(bytes),
+        .text, .math => |bytes| try self.text(bytes),
         .html => |bytes| switch (self.options.raw_html) {
             .verbatim => try self.put(bytes),
             .filter => try self.filtered(bytes),
@@ -127,6 +127,8 @@ fn enter(self: *HtmlWriter, element: Element) Error!void {
         .strong => try self.put("<strong>"),
         .strikethrough => try self.put("<del>"),
         .code_span => try self.put("<code>"),
+        .inline_math => try self.put("<span class=\"math inline\">\\("),
+        .display_math => try self.put("<span class=\"math display\">\\["),
         .link => |link| {
             try self.put("<a href=\"");
             try self.url(link.destination);
@@ -138,6 +140,14 @@ fn enter(self: *HtmlWriter, element: Element) Error!void {
             try self.url(image.destination);
             try self.put("\" alt=\"");
             self.image_depth = 1;
+        },
+        // Footnote layout needs the whole document, so the writer leaves
+        // definitions in place and marks references with their source form.
+        .footnote_definition => {},
+        .footnote_reference => |note| {
+            try self.put("[^");
+            try self.text(note.label);
+            try self.put("]");
         },
     }
 }
@@ -186,9 +196,12 @@ fn exit(self: *HtmlWriter, element: Element) Error!void {
         .strong => try self.put("</strong>"),
         .strikethrough => try self.put("</del>"),
         .code_span => try self.put("</code>"),
+        .inline_math => try self.put("\\)</span>"),
+        .display_math => try self.put("\\]</span>"),
         .link => try self.put("</a>"),
         // `description` closes the image it opened.
         .image => unreachable,
+        .footnote_definition, .footnote_reference => {},
     }
 }
 
@@ -196,16 +209,25 @@ fn exit(self: *HtmlWriter, element: Element) Error!void {
 /// description, and a nested image contributes its own.
 fn description(self: *HtmlWriter, data: Event.Data) Error!void {
     switch (data) {
-        .enter => |element| if (element == .image) {
-            self.image_depth += 1;
+        .enter => |element| switch (element) {
+            .image => self.image_depth += 1,
+            .footnote_reference => |note| {
+                try self.put("[^");
+                try self.text(note.label);
+                try self.put("]");
+            },
+            else => {},
         },
-        .exit => |element| if (element == .image) {
-            self.image_depth -= 1;
-            if (self.image_depth > 0) return;
-            try self.title(element.image);
-            try self.put("\" />");
+        .exit => |element| switch (element) {
+            .image => {
+                self.image_depth -= 1;
+                if (self.image_depth > 0) return;
+                try self.title(element.image);
+                try self.put("\" />");
+            },
+            else => {},
         },
-        .text, .html => |bytes| try self.text(bytes),
+        .text, .html, .math => |bytes| try self.text(bytes),
         .soft_break, .hard_break => try self.put(" "),
         .thematic_break => {},
     }
@@ -286,6 +308,7 @@ fn isBlock(element: Element) bool {
         .table_body,
         .table_row,
         .table_cell,
+        .footnote_definition,
         => true,
         .paragraph,
         .emphasis,
@@ -293,8 +316,11 @@ fn isBlock(element: Element) bool {
         .strikethrough,
         .code_span,
         .html_inline,
+        .inline_math,
+        .display_math,
         .link,
         .image,
+        .footnote_reference,
         => false,
     };
 }

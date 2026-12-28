@@ -16,10 +16,14 @@ const link_scan = @import("link_scan.zig");
 const options = @import("options.zig");
 
 pub const Extension = options.Extension;
+/// The four GFM extensions, the default set.
+pub const gfm = options.gfm;
 
 const Parser = @This();
 pub const Options = struct {
-    extensions: EnumSet(Extension) = .full,
+    /// Defaults to the four GFM extensions. Add `math` or `footnotes` to opt
+    /// in; `.empty` is CommonMark.
+    extensions: EnumSet(Extension) = gfm,
 };
 pub const InitError = Allocator.Error || error{SourceTooLong};
 
