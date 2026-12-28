@@ -1014,12 +1014,14 @@ const Parser = struct {
         if (line_blank and self.node(container).last_child != .none) {
             self.setLastLineBlank(self.node(container).last_child, true);
         }
-        const blank = line_blank and self.node(container).data != .block_quote and
-            self.node(container).data != .heading and
-            self.node(container).data != .thematic_break and
-            !(self.node(container).data == .code_block and
-                self.node(container).data.code_block.kind == .fenced) and
-            !(self.node(container).data == .item and self.node(container).first_child == .none);
+        // The cursor also reads as blank after markup that takes the whole line,
+        // such as a setext underline or a table row. Those lines are not blank.
+        const blank = line_blank and switch (self.node(container).data) {
+            .block_quote, .heading, .thematic_break, .table, .table_body => false,
+            .code_block => |code| code.kind != .fenced,
+            .item => self.node(container).first_child != .none,
+            else => true,
+        };
         self.setLastLineBlank(container, blank);
         var index = container;
         while (self.node(index).parent != .none) {
@@ -1686,7 +1688,7 @@ test "escaped pipes stay in table cells" {
     const source = "| f\\|oo |\n| --- |\nb `\\|` az\n";
     var tree = try parse(arena.allocator(), testing.allocator, source, .full);
     defer tree.deinit(testing.allocator);
-    const table = tree.node(.root).first_child;
+    const table = tree.node(tree.node(.root).first_child).next_sibling;
     const head = tree.node(table).first_child;
     const row = tree.node(head).first_child;
     const cell = tree.node(row).first_child;
