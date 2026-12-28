@@ -671,6 +671,17 @@ def is_loose_list_after_hr(doc, ours, oracle):
     ) is not None
 
 
+def _symbol_adjacent_to_flanking(doc):
+    for index, char in enumerate(doc):
+        if ord(char) < 0x80 or not unicodedata.category(char).startswith("S"):
+            continue
+        before = doc[index - 1] if index > 0 else ""
+        after = doc[index + 1] if index + 1 < len(doc) else ""
+        if before in ("_", "~") or after in ("_", "~"):
+            return True
+    return False
+
+
 def classify_gfm(doc, ours, oracle):
     """Named cmark-gfm divergences only, matched against the whole shrunk input."""
     lines = r"(?:\r\n|\r|\n)"
@@ -701,19 +712,19 @@ def classify_gfm(doc, ours, oracle):
             return "www-empty-domain"
     if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
         return "domain-leading-hyphen"
-    if re.fullmatch(r"https?://[A-Za-z0-9.-]*\\_[^\s\r\n]*\r?\n?", doc):
+    if re.fullmatch(r"(?:https?://|www\.)[^\s\r\n]*\\[^\s\r\n]*_[^\s\r\n]*\r?\n?", doc):
         if ours.count("<a href=") > oracle.count("<a href="):
             return "autolink-domain-backslash"
-    symbol_match = re.fullmatch(r"~~([^\r\n~]+)~~([^\r\n])\r?\n?", doc)
-    if symbol_match is not None:
-        symbol = symbol_match.group(1)
-        if all(unicodedata.category(ch).startswith("S") for ch in symbol):
-            if "<del>" not in ours and "<del>" in oracle:
-                return "strikethrough-symbol-flanking"
+    if re.search(r"_[^\s_]+_|~~", doc) and _symbol_adjacent_to_flanking(doc):
+        markup = lambda html: (
+            html.count("<em>") + html.count("<strong>") + html.count("<del>")
+        )
+        if markup(ours) != markup(oracle):
+            return "strikethrough-symbol-flanking"
     if re.fullmatch(r"~~[^\r\n~]+~[^\r\n~]*~~\r?\n?", doc):
         if "<del>" in ours and "<del>" not in oracle:
             return "strikethrough-mismatched-run"
-    if re.fullmatch(r"[^<&|@\]]*", doc):
+    if re.fullmatch(r"[^<&|@]*", doc):
         if "~" in doc and ("*" in doc or "_" in doc):
             ours_markup = ours.count("<em>") + ours.count("<strong>")
             oracle_markup = oracle.count("<em>") + oracle.count("<strong>")

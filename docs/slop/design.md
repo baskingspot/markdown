@@ -218,11 +218,13 @@ strings. That also keeps the block tree in memory. Measure it before a release.
     emphasis or adding emphasis where we keep literal text.
   - strikethrough-symbol-flanking: GFM §6.5 with CommonMark 0.31.2 §6.2;
     CommonMark 0.31.2 counts Unicode symbols as punctuation for flanking,
-    where cmark-gfm's 0.29 base does not.
+    where cmark-gfm's 0.29 base does not. This affects both strikethrough and
+    underscore emphasis next to a symbol.
   - strikethrough-mismatched-run: GFM §6.5 needs a matching pair of `~~`;
     cmark-gfm lets a single `~` use up the opener.
-  - autolink-domain-backslash: GFM §6.9 ends the domain at a backslash;
-    cmark-gfm counts the following underscore as part of the domain.
+  - autolink-domain-backslash: GFM §6.9 ends the domain at a backslash for
+    both schemes and `www.`; cmark-gfm counts the following underscore as part
+    of the domain.
   - domain-leading-hyphen: GFM §6.9 allows hyphens in a domain segment with no
     position rule; cmark-gfm rejects a leading hyphen.
   - loose-list-after-thematic-break: CommonMark §5.3 makes a list loose when a
