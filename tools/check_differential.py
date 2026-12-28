@@ -601,8 +601,9 @@ def classify_gfm(doc, ours, oracle):
             return "tasklist-any-x"
     if re.search(r"www\.(?:[^A-Za-z0-9_-]|_+(?:[^A-Za-z0-9_-]|$)|$)", doc):
         return "www-empty-domain"
-    if re.search(r"https?://-", doc) and "<a href=" in ours and "<a href=" not in oracle:
-        return "domain-leading-hyphen"
+    if re.search(r"https?://-", doc) and re.search(r'<a href="https?://-', ours):
+        if not re.search(r'<a href="https?://-', oracle):
+            return "domain-leading-hyphen"
     if ("mailto:" in doc or "xmpp:" in doc) and ours != oracle:
         if re.search(r'<a href="[^"]*(?:mailto:|xmpp:)', oracle) and (
             '<a href="mailto:' in ours or '<a href="xmpp:' in ours
