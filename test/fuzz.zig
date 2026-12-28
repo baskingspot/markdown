@@ -170,10 +170,10 @@ fn check(_: void, source: []const u8) !void {
 }
 
 const untrusted_tags = [_][]const u8{
-    "a",   "blockquote", "br",    "code",  "del", "em",    "h1",    "h2", "h3",
-    "h4",  "h5",         "h6",    "hr",    "img", "input", "li",    "ol", "p",
-    "pre", "span",       "strong", "table", "tbody", "td",  "th",    "thead",
-    "tr",  "ul",
+    "a",   "blockquote", "br",     "code",  "del",   "em",    "h1", "h2",    "h3",
+    "h4",  "h5",         "h6",     "hr",    "img",   "input", "li", "ol",    "p",
+    "pre", "span",       "strong", "table", "tbody", "td",    "th", "thead", "tr",
+    "ul",
 };
 
 fn isUntrustedTag(name: []const u8) bool {
