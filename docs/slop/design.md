@@ -129,6 +129,24 @@ Input is UTF-8 by convention. An invalid sequence passes through as ordinary
 characters. A leading byte order mark is skipped, as cmark does. U+0000 becomes
 U+FFFD, as the spec requires.
 
+## Storage in the block pass
+
+Only the deepest open block takes lines, so only one leaf grows at a time. All
+leaves share one list of `Line` entries: a source range after the container
+prefixes and before the line ending, plus the spaces that remain of a split tab.
+A leaf is a first index and a count. A block node holds no bytes.
+
+To cut link definitions off a paragraph moves its first index. A setext
+underline changes the node's tag. A table takes the last line of the paragraph.
+
+The bytes of a leaf are joined in a scratch buffer when its inlines are parsed.
+A leaf of one line is sliced from the source. Code and HTML leaves are never
+joined: `next` walks their lines.
+
+An earlier version gave each leaf its own byte buffer and segment map, and a
+second set of types to hold the trimmed copies. The line list replaced both on
+2026-12-27.
+
 ## Bounds
 
 The parser is iterative. Input chooses the nesting depth, so recursion would let
@@ -180,7 +198,10 @@ strings. That also keeps the block tree in memory. Measure it before a release.
 - Fuzzing over the stream's properties: nesting, span order and containment,
   complete table rows, equal streams for equal input, and `Document.events`
   equal to the parser's events.
-- Linearity over cmark's pathological inputs and the two capped outputs.
+- Linearity over cmark's pathological inputs and the two capped outputs: the
+  time for 4n may be at most 8 times the time for n. The conformance suites pass
+  on a parser that is quadratic on six different inputs, so they say nothing
+  about this.
 
 ## Out of v0.1
 
