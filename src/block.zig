@@ -484,14 +484,15 @@ const Parser = struct {
     }
 
     fn continueItem(self: *Parser, index: Index, item: Item, cursor: *Cursor) Continuation {
+        const item_node = self.node(index);
+        if (cursor.blank) {
+            if (item_node.first_child == .none) return .no;
+            cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
+            return .yes;
+        }
         const required = item.marker_offset + item.padding;
         if (cursor.indent >= required) {
             cursor.advance(required, .columns);
-            return .yes;
-        }
-        const item_node = self.node(index);
-        if (cursor.blank and item_node.first_child != .none) {
-            cursor.advance(cursor.first_nonspace - cursor.offset, .bytes);
             return .yes;
         }
         return .no;
