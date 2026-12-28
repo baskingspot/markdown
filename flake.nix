@@ -33,7 +33,13 @@
             ];
 
             # Project-specific tools.
-            packages = with pkgs; [ ];
+            packages = with pkgs; [
+              # Differential oracles for tools/check_differential.py, never
+              # linked into the library. cmark is 0.31.2 and cmark-gfm is
+              # 0.29.0.gfm.13, the same lines as the two specs.
+              cmark
+              cmark-gfm
+            ];
           };
         };
     };

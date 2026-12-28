@@ -9,7 +9,7 @@ const unicode = @import("unicode");
 test "entities lookup resolves a name without its markers" {
     try testing.expectEqualStrings("\xc2\xa9", entities.lookup("copy").?);
     try testing.expectEqualStrings("\xc3\x86", entities.lookup("AElig").?);
-    try testing.expectEqualStrings("\xe2\x88\xb3", entities.lookup("ClockwiseContourIntegral").?);
+    try testing.expectEqualStrings("\xe2\x88\xb2", entities.lookup("ClockwiseContourIntegral").?);
     // ngE is two code points: U+2267 U+0338.
     try testing.expectEqualStrings("\xe2\x89\xa7\xcc\xb8", entities.lookup("ngE").?);
     // fjlig stands for the two letters fj.
@@ -32,10 +32,10 @@ test "unicode whitespace includes Zs and the four ASCII controls" {
 
 test "unicode punctuation covers P and S general categories" {
     const punctuation = [_]u21{
-        '!', '$', '+', '<', '=', '>', '^', '`', '|', '~', '@', 0xA1, 0x2014, 0x20AC, 0x00A9, 0x2190,
+        '!', '$', '+', '<', '=', '>', '^', '`', '|', '~', '@', 0xA1, 0x2014, 0x20AC, 0x00A9, 0x2190, 0x1F600,
     };
     for (punctuation) |cp| try testing.expect(unicode.isPunctuation(cp));
-    const letters = [_]u21{ 'a', 'Z', '0', 0x00E9, 0x03B1, 0x4E2D, 0x1F600 };
+    const letters = [_]u21{ 'a', 'Z', '0', 0x00E9, 0x03B1, 0x4E2D };
     for (letters) |cp| try testing.expect(!unicode.isPunctuation(cp));
     // ASCII controls and space are not punctuation.
     for ([_]u21{ 0x00, 0x09, 0x0A, 0x20, 0x7F }) |cp| {

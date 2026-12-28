@@ -1,22 +1,53 @@
 # markdown: Markdown in Zig: CommonMark and GitHub Flavored Markdown, parsed from the specs. `just --list` shows the recipes.
 # AGENTS.md holds the working conventions.
 
+markdown := "README.md AGENTS.md CHANGELOG.md THIRD_PARTY.md docs/slop .github"
+
 [private]
 default:
     @just --list
 
-[doc("Unit tests")]
+[doc("Run unit tests, table tests, conformance suites, and the fuzz seed replay")]
 [group("test")]
 test:
     zig build test --summary all
 
-[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint (rules and fmt), nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
+[doc("Fuzz the parser's event-stream properties with a bounded number of inputs")]
+[group("test")]
+fuzz BUDGET="10K":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Zig 0.17.1 can exit successfully after a crash. If saving the
+    # input fails, the file error can replace the crash diagnostic.
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    zig build fuzz --fuzz={{ quote(BUDGET) }} 2>&1 | tee "$log"
+    if grep -Eq '^error:|failed with error\.|terminated with signal|input saved to ' "$log"; then
+        echo 'fuzz: Zig reported a failure but exited successfully' >&2
+        exit 1
+    fi
+    if ! grep -q '======= FUZZING REPORT =======' "$log"; then
+        echo 'fuzz: missing fuzzing report' >&2
+        exit 1
+    fi
+
+[doc("Regenerate src/entities.zig and src/unicode.zig from the pinned upstream data")]
+[group("build")]
+tables:
+    python3 tools/gen_tables.py
+
+[doc("Fetch and extract the CommonMark and GFM conformance corpora under test/")]
+[group("build")]
+specs:
+    python3 tools/extract_spec.py
+
+[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, ziglint fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]
 lint:
     ziglint
-    ziglint fmt --check src build.zig
+    ziglint fmt --check src test build.zig
     nix fmt -- --ci
-    oxfmt --check README.md AGENTS.md .github
+    oxfmt --check {{ markdown }}
     actionlint
     zizmor .
     just --fmt --check
@@ -24,9 +55,9 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    ziglint fmt src build.zig
+    ziglint fmt src test build.zig
     nix fmt
-    oxfmt README.md AGENTS.md .github
+    oxfmt {{ markdown }}
     just --fmt
 
 [doc("Everything CI runs")]

@@ -224,10 +224,10 @@ const known_failures_extensions: []const u32 = &.{};
 
 fn knownFailure(suite: Suite, number: u32) bool {
     const list: []const u32 = switch (suite) {
-        .commonmark => &known_failures_commonmark,
-        .gfm_section => &known_failures_gfm_section,
-        .gfm_all => &known_failures_gfm_all,
-        .extensions => &known_failures_extensions,
+        .commonmark => known_failures_commonmark,
+        .gfm_section => known_failures_gfm_section,
+        .gfm_all => known_failures_gfm_all,
+        .extensions => known_failures_extensions,
     };
     for (list) |entry| {
         if (entry == number) return true;
@@ -276,7 +276,7 @@ fn render(
 fn normalizeInputs(gpa: mem.Allocator, html: []const u8) ![]u8 {
     const disabled = "<input type=\"checkbox\" disabled=\"\" />";
     const checked = "<input type=\"checkbox\" checked=\"\" disabled=\"\" />";
-    const variants: [_][2][]const u8 = .{
+    const variants: [2][2][]const u8 = .{
         .{ disabled, "<input disabled=\"\" type=\"checkbox\">" },
         .{ checked, "<input checked=\"\" disabled=\"\" type=\"checkbox\">" },
     };

@@ -30,22 +30,40 @@ test "document properties hold on the seed corpus" {
         "\xff\xfe invalid \xc3 utf8 \xed\xa0\x80",
         "~~strike~~ ~one~ ~~~no~~~ ~unclosed\n",
         "a | b\n- | -\nc | d\n",
-        repeated("> > > deep\n\n", 20),
-        repeated("[", 40) ++ "x" ++ repeated("]", 40),
-        repeated("*a **b ", 20) ++ "c" ++ repeated(" b** a*", 20),
+        &deep_quotes,
+        &nested_brackets,
+        &nested_emphasis,
         "[x](<a b>(c)) [y](url \"ti(tle)\") [z](<>)",
     } });
 }
 
-fn repeated(comptime unit: []const u8, comptime times: usize) *const [unit.len * times]u8 {
-    comptime {
-        var buffer: [unit.len * times]u8 = undefined;
-        for (0..times) |i| {
-            @memcpy(buffer[i * unit.len ..][0..unit.len], unit);
-        }
-        return &buffer;
+fn repeated(comptime unit: []const u8, comptime times: usize) [unit.len * times]u8 {
+    var buffer: [unit.len * times]u8 = undefined;
+    for (0..times) |i| {
+        @memcpy(buffer[i * unit.len ..][0..unit.len], unit);
     }
+    return buffer;
 }
+
+const deep_quotes = repeated("> > > deep\n\n", 20);
+const nested_brackets = blk: {
+    const open = repeated("[", 40);
+    const close = repeated("]", 40);
+    var buffer: [open.len + 1 + close.len]u8 = undefined;
+    @memcpy(buffer[0..open.len], &open);
+    buffer[open.len] = 'x';
+    @memcpy(buffer[open.len + 1 ..], &close);
+    break :blk buffer;
+};
+const nested_emphasis = blk: {
+    const open = repeated("*a **b ", 20);
+    const close = repeated(" b** a*", 20);
+    var buffer: [open.len + 1 + close.len]u8 = undefined;
+    @memcpy(buffer[0..open.len], &open);
+    buffer[open.len] = 'c';
+    @memcpy(buffer[open.len + 1 ..], &close);
+    break :blk buffer;
+};
 
 fn check(_: void, source: []const u8) !void {
     errdefer std.debug.print("fuzz input: {f}\n", .{std.zig.fmtString(source)});
@@ -101,7 +119,7 @@ const Frame = struct {
 };
 
 const TableState = struct {
-    alignments: []const markdown.Alignment,
+    alignments: []const markdown.Event.Alignment,
     in_row: bool = false,
     row_cells: u32 = 0,
     in_head: bool = false,
@@ -155,16 +173,15 @@ fn checkStream(
                 .code_span => switch (event.data) {
                     .text => {},
                     .exit => |element| {
-                        if (element != .code_span) return error.NestedInCodeSpan;
+                        if (std.meta.activeTag(element) != .code_span) return error.NestedInCodeSpan;
                     },
                     else => return error.NonTextInCodeSpan,
                 },
                 .html_inline, .html_block => switch (event.data) {
                     .html => {},
                     .exit => |element| {
-                        if (element != .html_inline and element != .html_block) {
-                            return error.NestedInHtml;
-                        }
+                        const tag = std.meta.activeTag(element);
+                        if (tag != .html_inline and tag != .html_block) return error.NestedInHtml;
                     },
                     else => return error.NonHtmlInHtml,
                 },
@@ -198,7 +215,7 @@ fn checkStream(
             .exit => |element| {
                 if (frames.items.len == 0) return error.ExitWithoutEnter;
                 const frame = frames.pop().?;
-                if (frame.element != element) return error.MismatchedExit;
+                if (std.meta.activeTag(frame.element) != std.meta.activeTag(element)) return error.MismatchedExit;
                 const as_enter = markdown.Event{
                     .span = frame.enter.span,
                     .data = .{ .enter = element },
@@ -243,26 +260,26 @@ fn checkEnter(
             table.* = .{ .alignments = t.alignments };
         },
         .table_head => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             if (state.in_head or state.in_body or state.head_rows != 0) {
                 return error.MultipleTableHeads;
             }
             state.in_head = true;
         },
         .table_body => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             if (state.in_head or state.in_body) return error.MisplacedTableBody;
             state.in_body = true;
         },
         .table_row => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             if (state.in_row) return error.NestedTableRow;
             if (!state.in_head and !state.in_body) return error.RowOutsideSection;
             state.in_row = true;
             state.row_cells = 0;
         },
         .table_cell => |cell| {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             if (!state.in_row) return error.CellOutsideRow;
             if (state.in_head != (cell.kind == .header)) return error.WrongCellKind;
             if (state.row_cells >= state.alignments.len) return error.ExtraCell;
@@ -279,7 +296,7 @@ fn checkEnter(
 fn checkExit(element: markdown.Event.Element, table: *?TableState) !void {
     switch (element) {
         .table_row => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             if (state.row_cells != state.alignments.len) return error.IncompleteRow;
             state.in_row = false;
             if (state.in_head) {
@@ -289,15 +306,15 @@ fn checkExit(element: markdown.Event.Element, table: *?TableState) !void {
             }
         },
         .table_head => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             state.in_head = false;
         },
         .table_body => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             state.in_body = false;
         },
         .table => {
-            const state = table.* orelse return error.TablePartOutsideTable;
+            const state = if (table.*) |*s| s else return error.TablePartOutsideTable;
             if (state.head_rows != 1) return error.TableWithoutHeadRow;
             if (state.in_head or state.in_body or state.in_row) return error.TableUnclosedSection;
             if (state.body_rows == 0 and state.in_body) return error.EmptyTableBody;
