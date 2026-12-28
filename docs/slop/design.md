@@ -200,9 +200,13 @@ strings. That also keeps the block tree in memory. Measure it before a release.
 - A differential run against cmark 0.31.2 and cmark-gfm. Both are in the dev
   shell only. The examples do not cover much: the first review of the link and
   tag scanners found six wrong results that no example catches.
+- Core cmark divergences where commonmark.js 0.31.2, pinned by version and
+  SHA-256 and fetched into `.zig-cache/oracle`, gives the same output as ours
+  are counted as cmark-only and not named. Examples include a comment ending in
+  dashes before `-->` (CommonMark §4.6), a reference definition title followed
+  by text (§4.7), and a loose list around a reference definition (§5.3). A core
+  mismatch where commonmark.js does not match our output is a failure.
 - cmark-gfm named divergences, where the spec wins (`tools/check_differential.py`):
-  - comment-trailing-dash: CommonMark 0.31.2 §4.6 allows a comment ending in
-    dashes before `-->`; cmark rejects it.
   - tasklist-any-x: GFM §5.3 uses the leading task marker; cmark-gfm checks any
     `[x]` on the item line.
   - www-empty-domain: GFM §6.9 needs a valid domain after `www.`; cmark-gfm
@@ -229,15 +233,12 @@ strings. That also keeps the block tree in memory. Measure it before a release.
     swallows preceding punctuation and links an empty local part.
   - email-multiple-at: GFM §6.9 rejects `.@.z` because its domain starts with a
     period, and `o@r.` has no valid domain; cmark-gfm links `.@.z`.
+  - email-last-digit: GFM §6.9 allows any alphanumeric last character and
+    forbids only - and _; cmark-gfm also requires a final letter or period.
   - email-domain-leading-period: GFM §6.9 requires one or more characters before
     a period in the domain; cmark-gfm links a leading period.
   - vtab-table-delimiter: GFM §4.10 trims spaces in a delimiter row; cmark-gfm
     also treats vertical tab as space.
-  - refdef-title-leak: CommonMark 0.31.2 §4.7 forbids any character after a
-    title; cmark rewinds the text but keeps the parsed title.
-  - refdef-loose-list: CommonMark 0.31.2 §5.3 counts a reference definition as
-    a block, so a blank line before it makes the item loose; cmark stays tight
-    at end of file or before a blank line.
   - header-only-table-loose-list: CommonMark 0.31.2 §5.3 with GFM §4.10; a
     table delimiter row is not a blank line, but cmark-gfm counts it as one and
     makes a list around a header-only table loose.

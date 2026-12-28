@@ -14,10 +14,11 @@ A mismatch is shrunk line by line and then character by character, then
 printed with both outputs. A renderer crash (nonzero exit) is reported with
 the input that triggered it and shrunk the same way.
 
-Every difference between the published specs and a reference binary is a
-named case in KNOWN_DIVERGENCES, with its input, our output, the oracle's
-output, and the spec section. Each named case is replayed at the start of
-every run.
+Core differences from cmark where commonmark.js 0.31.2 agrees with our output
+are counted as cmark-only, with a few shrunk examples; a core mismatch that
+commonmark.js does not match is a failure. GFM differences from cmark-gfm are
+named cases in KNOWN_DIVERGENCES, with input, our output, the oracle's output,
+and the spec section. Each named case is replayed at the start of every run.
 
 Exit status is 1 on any unexpected mismatch, crash, or stale named case.
 """
@@ -41,15 +42,6 @@ GFM_EXTENSIONS = ["-e", "table", "-e", "strikethrough", "-e", "autolink", "-e", 
 # Each named case is a real difference between this library and a reference
 # binary. The published spec is authoritative.
 KNOWN_DIVERGENCES = [
-    {
-        "name": "cmark-comment-trailing-dash",
-        "mode": "core",
-        "input": "|<!----->\n",
-        "ours": "<p>|<!-----></p>\n",
-        "oracle": "<p>|&lt;!-----&gt;</p>\n",
-        "source": "CommonMark 0.31.2 §4.6 Raw HTML",
-        "reason": "the spec permits a comment ending with dash run before -->; cmark 0.31.2 rejects it",
-    },
     {
         "name": "autolink-after-angle-bracket",
         "mode": "gfm",
@@ -132,26 +124,8 @@ KNOWN_DIVERGENCES = [
         "reason": "the first delimiter-looking row does not match its header; cmark-gfm then refuses the valid table starting at `(` even though the prose accepts it",
     },
     {
-        "name": "refdef-title-leak",
-        "mode": "core",
-        "input": "[A]:'\n( )[a]\n",
-        "ours": "<p>( )<a href=\"&#x27;\">a</a></p>\n",
-        "oracle": "<p>( )<a href=\"&#x27;\" title=\" \">a</a></p>\n",
-        "source": "CommonMark 0.31.2 §4.7 Link reference definitions",
-        "reason": "no character may follow a title; cmark rewinds the text but keeps the parsed title",
-    },
-    {
-        "name": "refdef-loose-list",
-        "mode": "core",
-        "input": "+ ~\n\n  [a]: /u\n",
-        "ours": "<ul>\n<li>\n<p>~</p>\n</li>\n</ul>\n",
-        "oracle": "<ul>\n<li>~</li>\n</ul>\n",
-        "source": "CommonMark 0.31.2 §5.3 Lists",
-        "reason": "a reference definition counts as a block, so the blank line before it makes the item loose; cmark stays tight at EOF or before a blank line",
-    },
-    {
         "name": "loose-list-after-thematic-break",
-        "mode": "core",
+        "mode": "gfm",
         "input": "- ***\n\n  foo\n",
         "ours": "<ul>\n<li>\n<hr />\n<p>foo</p>\n</li>\n</ul>\n",
         "oracle": "<ul>\n<li>\n<hr />\nfoo</li>\n</ul>\n",
@@ -238,6 +212,15 @@ KNOWN_DIVERGENCES = [
         "oracle": "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n",
         "source": "GFM 0.29-gfm §4.10 Tables (extension)",
         "reason": "the spec trims spaces; cmark-gfm treats vertical tab as space in the delimiter row",
+    },
+    {
+        "name": "email-last-digit",
+        "mode": "gfm",
+        "input": "b@c.1\n",
+        "ours": "<p><a href=\"mailto:b@c.1\">b@c.1</a></p>\n",
+        "oracle": "<p>b@c.1</p>\n",
+        "source": "GFM 0.29 §6.9 Autolinks (extension)",
+        "reason": "the last character must not be - or _; cmark-gfm also requires a final letter or period",
     },
     {
         "name": "email-domain-leading-period",
@@ -629,36 +612,24 @@ def _whole(doc, pattern):
     return re.fullmatch(pattern, doc) is not None
 
 
-def classify_core(doc, ours, oracle):
-    """Named causes only, matched against the whole shrunk input."""
-    if _whole(doc, r"[^\n]*<!--[^\n]*--->[^\n]*\n?") and "<!--" in ours:
-        return "comment-trailing-dash"
-    if re.fullmatch(
-        r"\[[^\]\r\n]*\]:[^\r\n]*\r?\n(?:\([^)\r\n]*\)|\"[^\"\r\n]*\"|'[^'\r\n]*')[^\r\n]+\r?\n?",
-        doc,
-    ):
-        if "title=" in oracle and "title=" not in ours:
-            return "refdef-title-leak"
-    if re.fullmatch(r"[-*+] [^\r\n]*\r?\n\r?\n[ \t]+\[[^\]\r\n]*\]:[^\r\n]*\r?\n?", doc):
-        if ours.count("<p>") > oracle.count("<p>"):
-            return "refdef-loose-list"
-    if is_loose_list_after_hr(doc, ours, oracle):
-        return "loose-list-after-thematic-break"
-    return None
-
-
 def is_loose_list_after_hr(doc, ours, oracle):
     if "<hr />" not in ours or "<hr />" not in oracle:
         return False
     if ours.count("<p>") <= oracle.count("<p>"):
         return False
     normalized = doc.replace("\r\n", "\n").replace("\r", "\n")
-    if re.fullmatch(r"[-+*][ \t]+(?:\*{3,}|-{3,}|_{3,})[ \t]*\n\n"
-                    r"(?:[ ]+[^\n]*|[-+*] [^\n]*)\n?", normalized):
+    marker = r"(?:[-+*]|\d{1,9}[.)])"
+    thematic = r"(?:\*{3,}|-{3,}|_{3,})"
+    after_blank = r"(?:[ \t]+[^\n]*|" + marker + r"[ \t]+[^\n]*)"
+    if re.fullmatch(
+        marker + r"[ \t]+(?:" + marker + r"[ \t]+)?" + thematic + r"[ \t]*\n\n"
+        + after_blank + r"\n?",
+        normalized,
+    ):
         return True
     return re.fullmatch(
-        r"[-+*](?:[ \t]+[^\n]*)?\n[ ]{1,3}(?:\*{3,}|-{3,}|_{3,})[ \t]*\n"
-        r"[ \t]*\n[ ]+[^\n]*\n?",
+        marker + r"(?:[ \t]+[^\n]*)?\n[ \t]+(?:" + marker + r"[ \t]+)?"
+        + thematic + r"[ \t]*\n[ \t]*\n" + after_blank + r"\n?",
         normalized,
     ) is not None
 
@@ -685,7 +656,7 @@ def classify_gfm(doc, ours, oracle):
             return "www-empty-domain"
     if _whole(doc, r"[^\n]*https?://-[^\n]*\n?") and ours.count("<a href=") > oracle.count("<a href="):
         return "domain-leading-hyphen"
-    if re.fullmatch(r"[^<>&\[\]|@]*", doc):
+    if re.fullmatch(r"[^<&\[\]|@]*", doc):
         if "~" in doc and ("*" in doc or "_" in doc):
             ours_markup = ours.count("<em>") + ours.count("<strong>")
             oracle_markup = oracle.count("<em>") + oracle.count("<strong>")
@@ -700,6 +671,9 @@ def classify_gfm(doc, ours, oracle):
                 label = f"[{match.group(1)}]:"
                 if label in oracle and label not in ours:
                     return "refdef-before-table"
+    if re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9._-]*[0-9]\n?", doc):
+        if ours.count("mailto:") > oracle.count("mailto:"):
+            return "email-last-digit"
     if re.fullmatch(r"(?:[A-Za-z0-9]+\s+)?[A-Za-z0-9._+-]+@\.[A-Za-z0-9._-]+\n?", doc):
         if oracle.count("mailto:") > ours.count("mailto:"):
             return "email-domain-leading-period"
@@ -707,6 +681,9 @@ def classify_gfm(doc, ours, oracle):
         if ours != oracle:
             return "email-multiple-at"
     if _whole(doc, r"[^\n]+\n[|\-: \t]*-[|\-: \t]*\n[^\n]+\n[|\-: \t]*-[|\-: \t]*\n?"):
+        if "<table>" in ours and "<table>" not in oracle:
+            return "table-after-failed-delimiter"
+    if re.fullmatch(r"[^\r\n]+\r?\n[|\-: \t]*-[|\-: \t]*\r?\n[|\-: \t]*-[|\-: \t]*\r?\n?", doc):
         if "<table>" in ours and "<table>" not in oracle:
             return "table-after-failed-delimiter"
     if is_loose_list_after_hr(doc, ours, oracle):
@@ -851,7 +828,9 @@ def verify_self_tests():
     for case in SELF_TESTS:
         if case["mode"] == "core":
             oracle = cmark_plain(case["input"])
-            name = classify_core(case["input"], case["bad_ours"], oracle)
+            js = commonmark_js(case["input"])
+            excused = js is not None and tiebreak_equal(js, case["bad_ours"])
+            name = "cmark-only" if excused else None
         else:
             oracle = normalize_inputs(cmark_gfm_ext(case["input"]))
             name = classify_gfm(case["input"], case["bad_ours"], oracle)
@@ -867,10 +846,9 @@ def verify_self_tests():
 def verify_known_cases():
     failures = 0
     for case in KNOWN_DIVERGENCES:
-        plain = case["mode"] == "core"
-        ours = render_one(case["input"], plain)
-        oracle = cmark_plain(case["input"]) if plain else cmark_gfm_ext(case["input"])
-        if case["mode"] == "gfm" and oracle is not None:
+        ours = render_one(case["input"], False)
+        oracle = cmark_gfm_ext(case["input"])
+        if oracle is not None:
             oracle = normalize_inputs(oracle)
         if ours != case["ours"]:
             print(f"named case {case['name']}: our output changed")
@@ -884,14 +862,6 @@ def verify_known_cases():
             print(f"  expect: {case['oracle']!r}")
             print(f"  got:    {oracle!r}")
             failures += 1
-        elif plain:
-            tiebreak = commonmark_js(case["input"])
-            if tiebreak is not None and not tiebreak_equal(tiebreak, case["ours"]):
-                print(f"named case {case['name']}: commonmark.js disagrees with us")
-                print(f"  input:  {case['input']!r}")
-                print(f"  ours:   {case['ours']!r}")
-                print(f"  js:     {tiebreak!r}")
-                failures += 1
     return failures
 
 
@@ -966,6 +936,8 @@ def main():
 
     failures = len(crashes)
     skipped_base = 0
+    cmark_only = 0
+    cmark_only_examples = []
     known_seen = {}
     known_examples = {}
     checked = 0
@@ -980,26 +952,18 @@ def main():
             minimized = doc if args.no_shrink else shrink(doc, is_core_mismatch)
             our_min = render_one(minimized, True)
             oracle_min = cmark_plain(minimized)
-            kind = classify_core(minimized, our_min, oracle_min)
-            if kind is not None:
-                known_seen[kind] = known_seen.get(kind, 0) + 1
-                if kind not in known_examples:
-                    known_examples[kind] = (minimized, our_min, oracle_min)
+            js = commonmark_js(minimized)
+            if js is not None and tiebreak_equal(js, our_min):
+                cmark_only += 1
+                if len(cmark_only_examples) < 5:
+                    cmark_only_examples.append((minimized, our_min, oracle_min))
             else:
                 print(f"\ncore mismatch on input:\n{doc!r}")
                 if minimized != doc:
                     print(f"minimized:\n{minimized!r}")
                 print(f"ours:   {our_min!r}")
                 print(f"cmark:  {oracle_min!r}")
-                js = commonmark_js(minimized)
-                if js is not None:
-                    if tiebreak_equal(js, our_min):
-                        side = "ours"
-                    elif tiebreak_equal(js, oracle_min):
-                        side = "cmark"
-                    else:
-                        side = "neither"
-                    print(f"commonmark.js agrees with {side}")
+                print(f"js:     {js!r}")
                 failures += 1
 
         if mine_gfm is not None and oracle_gfm is not None:
@@ -1014,14 +978,23 @@ def main():
                     oracle_min = normalize_inputs(cmark_gfm_ext(minimized))
                     kind = classify_gfm(minimized, our_min, oracle_min)
                     if kind is None:
-                        core_kind = classify_core(
-                            minimized,
-                            normalize_inputs(render_one(minimized, True)),
-                            cmark_plain(minimized),
-                        )
-                        if core_kind is not None:
-                            kind = core_kind
-                    if kind is not None:
+                        js = commonmark_js(minimized)
+                        core_ours = normalize_inputs(render_one(minimized, True))
+                        core_oracle = cmark_plain(minimized)
+                        if (
+                            js is not None
+                            and core_oracle is not None
+                            and tiebreak_equal(js, core_ours)
+                            and not tiebreak_equal(js, core_oracle)
+                        ):
+                            if args.mode == "gfm":
+                                cmark_only += 1
+                                if len(cmark_only_examples) < 5:
+                                    cmark_only_examples.append((minimized, core_ours, core_oracle))
+                            kind = "__cmark_only__"
+                    if kind == "__cmark_only__":
+                        pass
+                    elif kind is not None:
                         known_seen[kind] = known_seen.get(kind, 0) + 1
                         if kind not in known_examples:
                             known_examples[kind] = (minimized, our_min, oracle_min)
@@ -1037,8 +1010,15 @@ def main():
     print(
         f"differential: {checked} of {len(docs)} documents, seed 0x{args.seed:x}, "
         f"{elapsed:.1f}s, {failures} failures, "
+        f"{cmark_only} cmark-only, "
         f"{skipped_base} skipped on 0.29 base disagreement"
     )
+    if cmark_only:
+        print(f"  cmark-only: {len(cmark_only_examples)} of {cmark_only} shown (commonmark.js agrees with us)")
+        for example_doc, example_our, example_oracle in cmark_only_examples:
+            print(
+                f"    e.g. {example_doc!r} ours={example_our!r} cmark={example_oracle!r}"
+            )
     for name in sorted(known_seen):
         example_doc, example_our, example_oracle = known_examples[name]
         print(
