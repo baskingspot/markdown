@@ -221,6 +221,15 @@ KNOWN_DIVERGENCES = [
         "reason": "a reference definition at paragraph start is consumed before the table starts; cmark-gfm leaves the line as a paragraph",
     },
     {
+        "name": "header-only-table-loose-list",
+        "mode": "gfm",
+        "input": "- a\n  x|y\n  -|-\n- b\n",
+        "ours": "<ul>\n<li>a\n<table>\n<thead>\n<tr>\n<th>x</th>\n<th>y</th>\n</tr>\n</thead>\n</table>\n</li>\n<li>b</li>\n</ul>\n",
+        "oracle": "<ul>\n<li>\n<p>a</p>\n<table>\n<thead>\n<tr>\n<th>x</th>\n<th>y</th>\n</tr>\n</thead>\n</table>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n",
+        "source": "CommonMark 0.31.2 §5.3 Lists with GFM §4.10 Tables",
+        "reason": "a table delimiter row is not a blank line; cmark-gfm counts it as one and makes a list around a header-only table loose",
+    },
+    {
         "name": "vtab-table-delimiter",
         "mode": "gfm",
         "input": "a\n-\x0b\n",
@@ -611,6 +620,16 @@ def is_loose_list_after_hr(doc, ours, oracle):
 
 def classify_gfm(doc, ours, oracle):
     """Named cmark-gfm divergences only, matched against the whole shrunk input."""
+    if re.fullmatch(
+        r"(?:"
+        r"[-*+] [^\r\n]*\r?\n[ \t]+[^\r\n]*\|[^\r\n]*\r?\n[ \t]+[-: |]+\r?\n[-*+] [^\r\n]*\r?\n?"
+        r"|"
+        r"[-*+] [^\r\n]*\|[^\r\n]*\r?\n[ \t]+[-: |]+\r?\n[-*+] [^\r\n]*\r?\n?"
+        r")",
+        doc,
+    ):
+        if "<table>" in ours and "<tbody>" not in ours and ours.count("<p>") < oracle.count("<p>"):
+            return "header-only-table-loose-list"
     if _whole(doc, r"[^\n]*<!--[^\n]*--->[^\n]*\n?") and "<!--" in ours:
         return "comment-trailing-dash"
     if _whole(doc, r"[-*+] \[ \][^\n]*\[[xX]\][^\n]*\n?"):
@@ -949,6 +968,14 @@ def main():
                     our_min = normalize_inputs(render_one(minimized, False))
                     oracle_min = normalize_inputs(cmark_gfm_ext(minimized))
                     kind = classify_gfm(minimized, our_min, oracle_min)
+                    if kind is None:
+                        core_kind = classify_core(
+                            minimized,
+                            normalize_inputs(render_one(minimized, True)),
+                            cmark_plain(minimized),
+                        )
+                        if core_kind is not None:
+                            kind = core_kind
                     if kind is not None:
                         known_seen[kind] = known_seen.get(kind, 0) + 1
                         if kind not in known_examples:

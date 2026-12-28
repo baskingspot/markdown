@@ -238,6 +238,9 @@ strings. That also keeps the block tree in memory. Measure it before a release.
   - refdef-loose-list: CommonMark 0.31.2 §5.3 counts a reference definition as
     a block, so a blank line before it makes the item loose; cmark stays tight
     at end of file or before a blank line.
+  - header-only-table-loose-list: CommonMark 0.31.2 §5.3 with GFM §4.10; a
+    table delimiter row is not a blank line, but cmark-gfm counts it as one and
+    makes a list around a header-only table loose.
 - Fuzzing over the stream's properties: nesting, span order and containment,
   complete table rows, equal streams for equal input, and `Document.events`
   equal to the parser's events.
