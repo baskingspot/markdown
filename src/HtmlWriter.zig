@@ -122,18 +122,7 @@ fn enter(self: *HtmlWriter, element: Element) Error!void {
         .table_head => try self.put("<thead>\n"),
         .table_body => try self.put("<tbody>\n"),
         .table_row => try self.put("<tr>\n"),
-        .table_cell => |cell| {
-            try self.put(switch (cell.kind) {
-                .header => "<th",
-                .data => "<td",
-            });
-            try self.put(switch (cell.alignment) {
-                .none => ">",
-                .left => " align=\"left\">",
-                .center => " align=\"center\">",
-                .right => " align=\"right\">",
-            });
-        },
+        .table_cell => |cell| try self.enterCell(cell),
         .emphasis => try self.put("<em>"),
         .strong => try self.put("<strong>"),
         .strikethrough => try self.put("<del>"),
@@ -151,6 +140,19 @@ fn enter(self: *HtmlWriter, element: Element) Error!void {
             self.image_depth = 1;
         },
     }
+}
+
+fn enterCell(self: *HtmlWriter, cell: Event.TableCell) Error!void {
+    try self.put(switch (cell.kind) {
+        .header => "<th",
+        .data => "<td",
+    });
+    try self.put(switch (cell.alignment) {
+        .none => ">",
+        .left => " align=\"left\">",
+        .center => " align=\"center\">",
+        .right => " align=\"right\">",
+    });
 }
 
 fn exit(self: *HtmlWriter, element: Element) Error!void {
