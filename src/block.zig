@@ -207,6 +207,9 @@ pub const Data = union(enum) {
     table_body,
     table_row,
     table_cell: Cell,
+    /// A paragraph with nothing left in it: it held only link definitions, or
+    /// a table took its one line. It makes no events, but it stays in the tree,
+    /// because a blank line between definitions and a block makes a list loose.
     removed,
 };
 
@@ -400,9 +403,6 @@ const Parser = struct {
     position: u32 = 0,
     line_number: u32 = 0,
     line_end: u32 = 0,
-    /// The sibling before the newest node, for `removeNode`. Nodes link forward
-    /// only, and a walk from the first sibling is quadratic over a document.
-    newest_previous: Index = .none,
 
     fn current(self: *const Parser) Index {
         return self.stack.items[self.stack.items.len - 1];
@@ -1083,7 +1083,6 @@ const Parser = struct {
             .last_line_blank = false,
             .last_line_checked = false,
         });
-        self.newest_previous = self.node(container).last_child;
         if (self.node(container).last_child != .none) {
             self.node(self.node(container).last_child).next_sibling = index;
         } else {
@@ -1146,7 +1145,7 @@ const Parser = struct {
         const remainder = self.advanceContent(content, position);
         self.node(index).data.paragraph = remainder;
         if (remainder.count == 0) {
-            self.removeNode(index);
+            self.node(index).data = .removed;
         } else {
             self.node(index).span.start = self.lines.items[remainder.first].start;
         }
@@ -1216,22 +1215,6 @@ const Parser = struct {
         self.node(start).last_line_blank = blank;
         self.node(start).last_line_checked = true;
         return blank;
-    }
-
-    /// Unlinks a paragraph that had no content of its own. It is the newest
-    /// node: a paragraph has no children, and it closes before another opens.
-    fn removeNode(self: *Parser, index: Index) void {
-        const removed = self.node(index);
-        const parent = self.node(removed.parent);
-        assert(@backingInt(index) == self.nodes.items.len - 1);
-        assert(parent.last_child == index);
-        parent.last_child = self.newest_previous;
-        if (self.newest_previous == .none) {
-            parent.first_child = .none;
-        } else {
-            self.node(self.newest_previous).next_sibling = .none;
-        }
-        removed.data = .removed;
     }
 
     fn deinit(self: *Parser) void {
@@ -1658,7 +1641,9 @@ test "tables split cells and fill missing columns" {
         "one | two | ignored\n";
     var tree = try parse(arena.allocator(), testing.allocator, source, .full);
     defer tree.deinit(testing.allocator);
-    const table = tree.node(.root).first_child;
+    const paragraph = tree.node(.root).first_child;
+    try testing.expect(tree.node(paragraph).data == .removed);
+    const table = tree.node(paragraph).next_sibling;
     try testing.expect(tree.node(table).data == .table);
     try testing.expectEqual(Event.Alignment.center, tree.node(table).data.table.alignments[0]);
     try testing.expectEqual(Event.Alignment.right, tree.node(table).data.table.alignments[1]);

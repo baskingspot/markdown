@@ -142,12 +142,12 @@ pub fn next(self: *Parser) Allocator.Error!?Event {
                 .data = .{ .exit = exit.element },
             },
             .enter => |index| {
-                if (self.tree.node(index).data == .removed) continue;
                 if (self.tree.node(index).next_sibling != .none) {
                     try self.pending.append(self.gpa, .{
                         .enter = self.tree.node(index).next_sibling,
                     });
                 }
+                if (self.tree.node(index).data == .removed) continue;
                 return try self.enter(index);
             },
         }
