@@ -5,6 +5,10 @@ All notable changes to markdown are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Skip joining paragraph content when the first line cannot start a link reference definition, avoiding temporary buffer and offset allocations on the common paragraph path.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

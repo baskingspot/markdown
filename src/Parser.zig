@@ -607,3 +607,57 @@ test "a span covers the backslash of an escaped pipe" {
     }
     try testing.expectEqual(wants.len, index);
 }
+
+test "multiline reference definitions remain available to links" {
+    const source = "[a]:\n  /url\n  \"title\"\n\n[a]\n";
+    var parser: Parser = try .init(testing.allocator, source, .{});
+    defer parser.deinit();
+    var saw_link = false;
+    var saw_text = false;
+    while (try parser.next()) |event| {
+        switch (event.data) {
+            .enter => |opened| if (opened == .link) {
+                try testing.expectEqualStrings("/url", opened.link.destination);
+                try testing.expectEqualStrings("title", opened.link.title.?);
+                saw_link = true;
+            },
+            .text => |bytes| {
+                if (mem.eql(u8, bytes, "a")) saw_text = true;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(saw_link);
+    try testing.expect(saw_text);
+}
+
+test "empty paragraph content from a table header still finalizes" {
+    const source = "| a | b |\n| - | - |\n";
+    var parser: Parser = try .init(testing.allocator, source, .{});
+    defer parser.deinit();
+    var saw_table = false;
+    while (try parser.next()) |event| {
+        if (event.data == .enter and event.data.enter == .table) saw_table = true;
+    }
+    try testing.expect(saw_table);
+}
+
+test "split-tab code prefixes keep their expanded spaces" {
+    const source = "-   \tfoo\n";
+    var parser: Parser = try .init(testing.allocator, source, .{});
+    defer parser.deinit();
+    var in_code = false;
+    var text: ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    while (try parser.next()) |event| switch (event.data) {
+        .enter => |opened| if (opened == .code_block) {
+            in_code = true;
+        },
+        .exit => |opened| if (opened == .code_block) {
+            in_code = false;
+        },
+        .text => |bytes| if (in_code) try text.appendSlice(testing.allocator, bytes),
+        else => {},
+    };
+    try testing.expectEqualStrings("  foo\n", text.items);
+}

@@ -1193,6 +1193,21 @@ const Parser = struct {
 
     fn finalizeParagraph(self: *Parser, index: Index) Allocator.Error!void {
         const content = self.node(index).data.paragraph;
+        const position = try self.parseReferenceDefinitions(content);
+        const remainder = self.advanceContent(content, position);
+        self.node(index).data.paragraph = remainder;
+        if (remainder.count == 0) {
+            self.node(index).data = .removed;
+        } else {
+            self.node(index).span.start = self.lines.items[remainder.first].start;
+        }
+    }
+
+    fn parseReferenceDefinitions(self: *Parser, content: BlockContent) Allocator.Error!u32 {
+        if (content.count == 0) return 0;
+        const first = self.lines.items[content.first];
+        if (first.tab_spaces != 0 or first.start >= first.end or
+            self.source[first.start] != '[') return 0;
         const bytes = try self.contentForBlock(content);
         var position: u32 = 0;
         while (position < bytes.bytes.len and bytes.bytes[position] == '[') {
@@ -1213,13 +1228,7 @@ const Parser = struct {
             }
             position = @intCast(parsed.end);
         }
-        const remainder = self.advanceContent(content, position);
-        self.node(index).data.paragraph = remainder;
-        if (remainder.count == 0) {
-            self.node(index).data = .removed;
-        } else {
-            self.node(index).span.start = self.lines.items[remainder.first].start;
-        }
+        return position;
     }
 
     fn advanceContent(self: *Parser, value: BlockContent, position: u32) BlockContent {
@@ -1235,8 +1244,12 @@ const Parser = struct {
         }
         if (first == value.first + value.count) return .{ .first = first, .count = 0 };
         var line = self.lines.items[first];
-        line.start += remaining - line.tab_spaces;
-        line.tab_spaces = 0;
+        if (remaining <= line.tab_spaces) {
+            line.tab_spaces -= @intCast(remaining);
+        } else {
+            line.start += remaining - line.tab_spaces;
+            line.tab_spaces = 0;
+        }
         self.lines.items[first] = line;
         return .{ .first = first, .count = value.first + value.count - first };
     }
@@ -1777,4 +1790,38 @@ test "escaped pipes stay in table cells" {
     const cell = tree.node(row).first_child;
     const cell_content = tree.node(cell).data.table_cell.content;
     try testing.expectEqualStrings("f\\|oo", tree.source[cell_content.start..cell_content.end]);
+}
+
+test "advanceContent handles remaining bytes inside split-tab spaces" {
+    const source = "x";
+    var parser: Parser = .{
+        .arena = testing.allocator,
+        .gpa = testing.allocator,
+        .source = source,
+        .extensions = .full,
+    };
+    defer parser.lines.deinit(testing.allocator);
+    const value: BlockContent = .{ .first = 0, .count = 1 };
+    const base_line: Line = .{
+        .start = 0,
+        .end = 1,
+        .ending = 1,
+        .tab_spaces = 2,
+        .newline = true,
+    };
+    try parser.lines.append(testing.allocator, base_line);
+    const cases = [_]struct { remaining: u32, tab_spaces: u8, start: u32 }{
+        .{ .remaining = 0, .tab_spaces = 2, .start = 0 },
+        .{ .remaining = 1, .tab_spaces = 1, .start = 0 },
+        .{ .remaining = 2, .tab_spaces = 0, .start = 0 },
+        .{ .remaining = 3, .tab_spaces = 0, .start = 1 },
+    };
+    for (cases) |case| {
+        parser.lines.items[0] = base_line;
+        const result = parser.advanceContent(value, case.remaining);
+        try testing.expectEqual(@as(u32, 1), result.count);
+        const line = parser.lines.items[0];
+        try testing.expectEqual(case.tab_spaces, line.tab_spaces);
+        try testing.expectEqual(case.start, line.start);
+    }
 }
