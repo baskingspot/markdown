@@ -312,7 +312,7 @@ const Cursor = struct {
     first_nonspace_column: u32,
     indent: u32,
     blank: bool,
-    last_nonspace: u32,
+    thematic_start_min: u32,
     partially_consumed_tab: bool,
 
     fn init(source: []const u8, line: SourceLine) Cursor {
@@ -325,13 +325,9 @@ const Cursor = struct {
             .first_nonspace_column = 0,
             .indent = 0,
             .blank = false,
-            .last_nonspace = line.end,
+            .thematic_start_min = line.start,
             .partially_consumed_tab = false,
         };
-        var last = line.end;
-        while (last > line.start and
-            (source[last - 1] == ' ' or source[last - 1] == '\t')) last -= 1;
-        cursor.last_nonspace = last;
         cursor.findFirstNonspace();
         return cursor;
     }
@@ -429,6 +425,9 @@ const Parser = struct {
     position: u32 = 0,
     line_number: u32 = 0,
     line_end: u32 = 0,
+    /// First item that consumed a blank remainder on the last line, but only
+    /// if every open block continued. Such a line leaves the stack intact.
+    blank_item: Index = .none,
 
     fn current(self: *const Parser) Index {
         return self.stack.items[self.stack.items.len - 1];
@@ -467,16 +466,21 @@ const Parser = struct {
         self.line_number += 1;
         self.line_end = line.end;
         const matched = try self.checkOpenBlocks(&cursor);
+        const repeat_blank = matched.blank_item != .none and matched.blank_item == self.blank_item;
+        self.blank_item = matched.blank_item;
         if (matched.stop) return;
         const old_current = self.current();
         var container = matched.index;
         try self.openNewBlocks(&container, &cursor, matched.all);
+        // A repeat leaves the same marks, but code and HTML still need the line.
+        if (!repeat_blank) self.markBlankLines(container, cursor.blank);
         try self.addText(container, matched.index, old_current, cursor.blank, &cursor);
     }
 
-    const Matched = struct { index: Index, all: bool, stop: bool };
+    const Matched = struct { index: Index, all: bool, stop: bool, blank_item: Index = .none };
 
     fn checkOpenBlocks(self: *Parser, cursor: *Cursor) Allocator.Error!Matched {
+        var blank_item: Index = .none;
         var depth: usize = 1;
         while (depth < self.stack.items.len) : (depth += 1) {
             const index = self.stack.items[depth];
@@ -490,8 +494,14 @@ const Parser = struct {
                 },
                 .yes => {},
             }
+            // Match quote markers and indentation first. Once an item consumes
+            // the rest, all descendants see the same empty input as last time.
+            if (cursor.blank and blank_item == .none and self.node(index).data == .item) {
+                blank_item = index;
+                if (index == self.blank_item) break;
+            }
         }
-        return .{ .index = self.current(), .all = true, .stop = false };
+        return .{ .index = self.current(), .all = true, .stop = false, .blank_item = blank_item };
     }
 
     const Continuation = enum { yes, no, stop };
@@ -751,14 +761,8 @@ const Parser = struct {
     ) Allocator.Error!bool {
         cursor.findFirstNonspace();
         const indented = cursor.indent >= 4;
-        const last_nonspace = cursor.last_nonspace;
-        const thematic_possible = last_nonspace > cursor.first_nonspace and
-            (cursor.source[last_nonspace - 1] == '-' or
-                cursor.source[last_nonspace - 1] == '_' or
-                cursor.source[last_nonspace - 1] == '*');
-        if (!indented and thematic_possible and
-            !(self.node(container.*).data == .paragraph and !all_matched) and
-            thematicBreak(cursor.source[cursor.first_nonspace..cursor.line.end]))
+        if (!indented and !(self.node(container.*).data == .paragraph and !all_matched) and
+            thematicBreak(cursor))
         {
             container.* = try self.addChild(container.*, .thematic_break, cursor.first_nonspace);
             cursor.offset = cursor.line.end;
@@ -975,7 +979,6 @@ const Parser = struct {
         cursor: *Cursor,
     ) Allocator.Error!void {
         cursor.findFirstNonspace();
-        self.markBlankLines(container, line_blank);
         const lazy = old_current != last_matched and container == last_matched and
             !line_blank and self.node(old_current).data == .paragraph;
         if (lazy) {
@@ -1436,14 +1439,19 @@ fn setextLevel(line: []const u8) ?u3 {
     return if (character == '=') 1 else 2;
 }
 
-fn thematicBreak(line: []const u8) bool {
-    if (line.len == 0 or (line[0] != '*' and line[0] != '_' and line[0] != '-')) return false;
-    const character = line[0];
+fn thematicBreak(cursor: *Cursor) bool {
+    const start = cursor.first_nonspace;
+    if (start < cursor.thematic_start_min) return false;
+    const character = cursor.peek(start);
+    if (character != '*' and character != '_' and character != '-') return false;
     var count: u32 = 0;
-    for (line) |c| {
+    for (cursor.source[start..cursor.line.end], start..) |c, at| {
         if (c == character) {
             count += 1;
         } else if (c != ' ' and c != '\t') {
+            // Every earlier marker in this run fails here too. The foreign
+            // byte itself can start a break, as in "- - * * *" (CommonMark §4.1).
+            cursor.thematic_start_min = @intCast(at);
             return false;
         }
     }

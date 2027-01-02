@@ -38,6 +38,28 @@ pub fn benchmarkBlockNestedItems(b: *testingx.B) !void {
     try parse(b, source);
 }
 
+pub fn benchmarkBlockListPlain(b: *testingx.B) !void {
+    try parse(b, comptime input.repeat("- ", 2000) ++ "a\n");
+}
+
+pub fn benchmarkBlockListBlanks(b: *testingx.B) !void {
+    const source = comptime input.repeat("- ", 2000) ++ "a\n" ++ input.repeat("\n", 4000);
+    try parse(b, source);
+}
+
+pub fn benchmarkBlockListQuotedBlanks(b: *testingx.B) !void {
+    const source = comptime "> " ++ input.repeat("- ", 2000) ++ "a\n" ++ input.repeat(">\n", 2000);
+    try parse(b, source);
+}
+
+pub fn benchmarkBlockListMarkers(b: *testingx.B) !void {
+    try parse(b, comptime input.repeat("- ", 2000) ++ "x -\n");
+}
+
+pub fn benchmarkBlockListQuotedMarkers(b: *testingx.B) !void {
+    try parse(b, comptime "> " ++ input.repeat("- ", 2000) ++ "x -\n");
+}
+
 pub fn benchmarkBlockFootnotes(b: *testingx.B) !void {
     try parseWith(b, input.footnotes, .initOne(.footnotes));
 }

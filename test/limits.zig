@@ -9,6 +9,7 @@ const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const markdown = @import("markdown");
+const Event = markdown.Event;
 
 // Peak live bytes through a wrapping allocator, including scratch. The target
 // from the lead is under 150x for every shape; ratchet down when storage
@@ -342,6 +343,71 @@ fn buildBlockNested(gpa: Allocator, n: usize) ![]u8 {
     return out;
 }
 
+const NestedList = struct {
+    name: []const u8,
+    n: u32,
+    prefix: []const u8 = "",
+    text: []const u8,
+    blanks: []const u8 = "",
+
+    fn build(self: *const NestedList, gpa: Allocator, depth: u32) ![]u8 {
+        const markers = try repeat(gpa, "- ", depth);
+        defer gpa.free(markers);
+        const tail = try repeat(gpa, self.blanks, depth);
+        defer gpa.free(tail);
+        return gpa.print("{s}{s}{s}\n{s}", .{ self.prefix, markers, self.text, tail });
+    }
+};
+
+// The plain case isolates the cost of the lists themselves. In a quote
+// the blank lines need their own markers (CommonMark §5.1).
+const nested_lists = [_]NestedList{
+    .{ .name = "nested-plain", .n = 2_000, .text = "a" },
+    .{ .name = "nested-blanks", .n = 500, .text = "a", .blanks = "\n\n" },
+    .{ .name = "quoted-blanks", .n = 500, .prefix = "> ", .text = "a", .blanks = ">\n" },
+    .{ .name = "nested-markers", .n = 2_000, .text = "x -" },
+    .{ .name = "quoted-markers", .n = 2_000, .prefix = "> ", .text = "x -" },
+};
+
+fn expectEvent(parser: *markdown.Parser, span: Event.Span, data: Event.Data) !void {
+    const got = try parser.next() orelse return error.MissingEvent;
+    try testing.expect(got.eql(.{ .span = span, .data = data }));
+}
+
+test "nested lists emit one tight item per marker and exclude trailing blanks from spans" {
+    const list: Event.Element = .{ .list = .{ .kind = .bullet, .spacing = .tight } };
+    const item: Event.Element = .{ .list_item = .{ .task = null } };
+    const paragraph: Event.Element = .{ .paragraph = .tight };
+    for (nested_lists) |case| {
+        const source = try case.build(testing.allocator, case.n);
+        defer testing.allocator.free(source);
+        var parser: markdown.Parser = try .init(testing.allocator, source, .{});
+        defer parser.deinit();
+
+        // Each marker opens one list and one item. All spans end just after
+        // the text. No blank separates siblings (CommonMark §5.3).
+        const first: u32 = @intCast(case.prefix.len);
+        const text = first + 2 * case.n;
+        const end: u32 = @intCast(text + case.text.len);
+        if (first != 0) try expectEvent(&parser, .init(0, end), .{ .enter = .block_quote });
+        var at = first;
+        while (at < text) : (at += 2) {
+            try expectEvent(&parser, .init(at, end), .{ .enter = list });
+            try expectEvent(&parser, .init(at, end), .{ .enter = item });
+        }
+        try expectEvent(&parser, .init(text, end), .{ .enter = paragraph });
+        try expectEvent(&parser, .init(text, end), .{ .text = case.text });
+        try expectEvent(&parser, .init(text, end), .{ .exit = paragraph });
+        while (at > first) {
+            at -= 2;
+            try expectEvent(&parser, .init(at, end), .{ .exit = item });
+            try expectEvent(&parser, .init(at, end), .{ .exit = list });
+        }
+        if (first != 0) try expectEvent(&parser, .init(0, end), .{ .exit = .block_quote });
+        try testing.expect((try parser.next()) == null);
+    }
+}
+
 fn buildBacktickRuns(gpa: Allocator, n: usize) ![]u8 {
     return buildRepeat(gpa, "e` ", n);
 }
@@ -360,6 +426,7 @@ const shapes = [_]Shape{
     .{ .name = "nul", .build = buildNul, .n = 6_000 },
     .{ .name = "entity-space", .build = buildEntitySpace, .n = 6_000 },
     .{ .name = "backslash", .build = buildBackslash, .n = 10_000 },
+    .{ .name = "lists", .build = buildListUnits, .n = 1_000 },
     .{ .name = "block-nested", .build = buildBlockNested, .n = 1_000 },
     .{ .name = "list-leaves", .build = buildListLeaves, .n = 500 },
     .{ .name = "link-openers", .build = buildLinkOpeners, .n = 20_000 },
@@ -395,9 +462,17 @@ fn bestTime(gpa: Allocator, source: []const u8) !u64 {
 }
 
 test "parsing time grows linearly from n to 4n" {
+    try expectLinear(&shapes);
+}
+
+test "nested lists take linear time from n to 4n, inside and outside quotes" {
+    try expectLinear(&nested_lists);
+}
+
+fn expectLinear(cases: anytype) !void {
     const gpa = testing.allocator;
     var linear = true;
-    for (shapes) |shape| {
+    for (cases) |shape| {
         const small = try shape.build(gpa, shape.n);
         defer gpa.free(small);
         const big = try shape.build(gpa, shape.n * 4);

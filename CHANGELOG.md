@@ -12,6 +12,7 @@ All notable changes to markdown are recorded here. The format follows
 ### Fixed
 
 - `Parser` recognizes code spans after unmatched backticks and no longer scans the rest of the paragraph for each unmatched opener.
+- `Parser` now takes linear time for nested list markers on one line and for blank lines after a deep list, even inside block quotes.
 
 ## [0.1.0] - 2026-12-28
 
