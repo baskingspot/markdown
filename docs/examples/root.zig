@@ -1,6 +1,7 @@
 //! Tests for the guide's examples.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const markdown = @import("markdown");
@@ -22,6 +23,33 @@ test "parse a document" {
     const event = found.?;
     try testing.expectEqualStrings("https://example.com", event.data.enter.link.destination);
     try testing.expectEqualStrings("[link](https://example.com)", event.span.slice(source));
+}
+
+test "mask front matter and read a GitHub alert at its original offset" {
+    const gpa = testing.allocator;
+    const header = "---\r\ntitle: Build\r\n---\r\n";
+    const body = "> [!NOTE]\r\n> Save the log.";
+    const source = header ++ body ++ "\r\n\r\n> [!NOTE] in prose\r\n";
+    const input = try gpa.dupe(u8, source);
+    defer gpa.free(input);
+    for (input[0..header.len]) |*byte| switch (byte.*) {
+        '\r', '\n' => {},
+        else => byte.* = ' ',
+    };
+
+    var parser: markdown.Parser = try .init(gpa, input, .{});
+    defer parser.deinit();
+    var note: ?markdown.Event.Span = null;
+    while (try parser.next()) |event| {
+        try testing.expect(event.span.start >= header.len);
+        if (event.data != .enter or event.data.enter != .block_quote) continue;
+        const quote = event.span.slice(source);
+        const end = mem.findAny(u8, quote, "\r\n") orelse quote.len;
+        if (mem.eql(u8, quote[0..end], "> [!NOTE]")) note = event.span;
+    }
+    const span = note orelse return error.MissingNote;
+    try testing.expectEqual(header.len, span.start);
+    try testing.expectEqualStrings(body, span.slice(source));
 }
 
 test "walk the document tree" {

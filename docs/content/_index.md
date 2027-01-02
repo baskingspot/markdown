@@ -105,6 +105,36 @@ Text runs are not canonical: one run can arrive as several events. Coalesce them
 
 Every slice in an event borrows from the source or from the parser. The source must outlive the parser and stay unchanged. Event slices stay valid until `deinit`. The arena holds only strings that differ from the source: decoded destinations, titles, info strings, and numeric character references.
 
+## Front matter and GitHub alerts
+
+`Parser` reads both as ordinary Markdown. Without a mask, the first `---` below forms a thematic break and the second turns `title: Build` into a heading.
+
+The caller identifies the header lines from the first delimiter through the last. In a copy of the source, the example replaces each header byte except CR and LF with a space. Each event span still indexes the original source.
+
+```zig
+const header = "---\r\ntitle: Build\r\n---\r\n";
+const source = header ++ "> [!NOTE]\r\n> Save the log.\r\n";
+const input = try gpa.dupe(u8, source);
+defer gpa.free(input);
+for (input[0..header.len]) |*byte| switch (byte.*) {
+    '\r', '\n' => {},
+    else => byte.* = ' ',
+};
+
+var parser: markdown.Parser = try .init(gpa, input, .{});
+defer parser.deinit();
+while (try parser.next()) |event| {
+    if (event.data != .enter or event.data.enter != .block_quote) continue;
+    const quote = event.span.slice(source);
+    const end = std.mem.findAny(u8, quote, "\r\n") orelse quote.len;
+    if (std.mem.eql(u8, quote[0..end], "> [!NOTE]")) {
+        std.debug.print("Note at byte {d}\n", .{event.span.start});
+    }
+}
+```
+
+The example checks only the exact first line `> [!NOTE]` of a [GitHub alert](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts). The marker remains part of the quote.
+
 # The document tree
 
 `Document` keeps the events as a tree for code that looks at parents, siblings, or one subtree twice.
@@ -212,7 +242,7 @@ Offsets and spans are `u32`, so `Parser.init` and `Document.init` return `error.
 
 What a reader might expect and does not get:
 
-- Front matter and GFM alerts. Neither is in either spec.
+- [Front matter and GitHub alerts](#front-matter-and-github-alerts). The caller handles both.
 - Collecting footnotes into an end section. The events carry definitions and references; the consumer numbers and lays them out.
 - Parsing the HTML inside Markdown. It arrives as `.html` events, uninterpreted. [`html`](https://github.com/baskingspot/html) parses it.
 - Editing a `Document`, or writing Markdown back out. To change a document, rewrite the event stream.

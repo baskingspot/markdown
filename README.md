@@ -32,7 +32,7 @@ while (try parser.next()) |event| switch (event.data) {
 
 Not implemented:
 
-- Front matter and GFM alerts. Neither is in either spec.
+- Front matter and GitHub alerts. The [guide](https://baskingspot.dev/markdown/#front-matter-and-github-alerts) shows how to mask front matter and read an alert marker from a block quote.
 - Collecting footnotes into an end section. `HtmlWriter` leaves definitions in place and writes references as literal `[^label]`, because numbering and backrefs need the whole document.
 - Parsing the HTML inside Markdown. It arrives as `.html` events, uninterpreted. [`html`](https://github.com/baskingspot/html) parses it.
 - Editing a `Document`, or writing Markdown back out.
