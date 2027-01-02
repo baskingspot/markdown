@@ -722,3 +722,10 @@ b|c
 </ul>
 ````````````````````````````````
 
+# Code spans after an unmatched backtick string
+```````````````````````````````` example
+``` x `` ` `` y `z`
+.
+<p>``` x <code>`</code> y <code>z</code></p>
+````````````````````````````````
+

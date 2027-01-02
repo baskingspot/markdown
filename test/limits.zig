@@ -346,6 +346,10 @@ fn buildBacktickRuns(gpa: Allocator, n: usize) ![]u8 {
     return buildRepeat(gpa, "e` ", n);
 }
 
+fn buildUnmatchedBackticks(gpa: Allocator, n: usize) ![]u8 {
+    return buildRepeat(gpa, "\\``x", n);
+}
+
 const shapes = [_]Shape{
     .{ .name = "many-tables", .build = buildManyTables, .n = 2_000 },
     .{ .name = "many-refdefs", .build = buildManyRefs, .n = 2_000 },
@@ -374,6 +378,7 @@ const shapes = [_]Shape{
     .{ .name = "nested-strong-emphasis", .build = buildNestedEmphasis, .n = 1_000 },
     .{ .name = "images", .build = buildImages, .n = 1_000 },
     .{ .name = "backtick-runs", .build = buildBacktickRuns, .n = 10_000 },
+    .{ .name = "unmatched-backticks", .build = buildUnmatchedBackticks, .n = 5_000 },
 };
 
 fn parseTime(gpa: Allocator, source: []const u8) !u64 {

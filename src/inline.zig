@@ -614,10 +614,11 @@ const Parser = struct {
     }
 
     fn findBacktickClose(self: *Parser, start: u32, run: u32) Allocator.Error!u32 {
+        // The first miss records the last run of each length. After that,
+        // every search either fails here or consumes the span it scans.
         if (self.backticks_scanned) {
-            if (self.failed_backticks.get(run)) |position| {
-                if (position <= start) return none;
-            }
+            const last = self.failed_backticks.get(run) orelse return none;
+            if (last <= start) return none;
         }
         var i = start;
         while (i < self.end) {
@@ -626,8 +627,8 @@ const Parser = struct {
                 continue;
             }
             const length = runLength(self.content.bytes, i, self.end, '`');
-            try self.failed_backticks.put(self.gpa, length, i);
             if (length == run) return i + run;
+            if (!self.backticks_scanned) try self.failed_backticks.put(self.gpa, length, i);
             i += length;
         }
         self.backticks_scanned = true;

@@ -9,6 +9,10 @@ All notable changes to markdown are recorded here. The format follows
 
 - Skip joining paragraph content when the first line cannot start a link reference definition, avoiding temporary buffer and offset allocations on the common paragraph path.
 
+### Fixed
+
+- `Parser` recognizes code spans after unmatched backticks and no longer scans the rest of the paragraph for each unmatched opener.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

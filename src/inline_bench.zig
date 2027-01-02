@@ -50,6 +50,11 @@ pub fn benchmarkInlineBackticks(b: *testingx.B) !void {
     try parse(b, comptime input.repeat("`a``b", 1000));
 }
 
+pub fn benchmarkInlineUnmatchedBackticks(b: *testingx.B) !void {
+    // Each escape leaves a single opener. Every possible closer has two backticks.
+    try parse(b, comptime input.repeat("\\``x", 20_000));
+}
+
 pub fn benchmarkInlineAngles(b: *testingx.B) !void {
     try parse(b, comptime input.repeat("<a b=<!--", 500));
 }
